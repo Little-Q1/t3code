@@ -377,12 +377,12 @@ export function DraftHeroHeadline({
 
       <div className="flex flex-wrap items-center justify-center gap-2 text-sm text-muted-foreground">
         {hasResolvedProject && !isScratchDraft ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/55 bg-background/70 px-3 py-1 text-xs backdrop-blur-md">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/55 bg-background/90 px-3 py-1 text-xs">
             <span className="text-muted-foreground">当前工作区:</span>
             {projectSelector}
           </span>
         ) : canChooseProject ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/55 bg-background/70 px-3 py-1 text-xs backdrop-blur-md">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/55 bg-background/90 px-3 py-1 text-xs">
             {projectSelector}
           </span>
         ) : null}
@@ -390,7 +390,7 @@ export function DraftHeroHeadline({
           <span className="text-xs">{orStartWithoutProject}</span>
         ) : null}
         {scratchWorkspaceRoot !== null && isScratchDraft ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/55 bg-background/70 px-3 py-1 text-xs backdrop-blur-md">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/55 bg-background/90 px-3 py-1 text-xs">
             {projectSelector}
           </span>
         ) : null}

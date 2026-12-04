@@ -169,8 +169,8 @@ export const AgentCommandDeck = memo(function AgentCommandDeck({
                   className={cn(
                     "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-all duration-200",
                     isActive
-                      ? "border-[#4285f4]/40 bg-background/95 text-foreground shadow-sm ring-2 ring-[#4285f4]/15 backdrop-blur-md"
-                      : "border-border/55 bg-background/60 text-muted-foreground backdrop-blur-md hover:-translate-y-0.5 hover:border-border hover:bg-background/90 hover:text-foreground",
+                      ? "border-[#4285f4]/40 bg-background/95 text-foreground shadow-sm ring-2 ring-[#4285f4]/15"
+                      : "border-border/55 bg-background/85 text-muted-foreground hover:-translate-y-0.5 hover:border-border hover:bg-background hover:text-foreground",
                   )}
                 >
                   <span className="relative flex size-1.5 shrink-0">
@@ -205,7 +205,7 @@ export const AgentCommandDeck = memo(function AgentCommandDeck({
               key={preset.id}
               type="button"
               onClick={() => onApplyPreset(preset.prompt)}
-              className="gemini-deck-card group relative flex cursor-pointer flex-col gap-1.5 overflow-hidden rounded-2xl border border-border/55 bg-background/72 px-3.5 py-3 text-left shadow-xs backdrop-blur-md transition-all duration-200 hover:-translate-y-0.5 hover:border-[#4285f4]/35 hover:bg-background/92 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="gemini-deck-card group relative flex cursor-pointer flex-col gap-1.5 overflow-hidden rounded-2xl border border-border/55 bg-background/90 px-3.5 py-3 text-left shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-[#4285f4]/35 hover:bg-background hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">

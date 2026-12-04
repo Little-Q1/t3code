@@ -330,7 +330,7 @@ export const SidebarUsageLimitsCard = memo(function SidebarUsageLimitsCard() {
   return (
     <div
       data-sidebar-usage-limits="true"
-      className="mx-(--sidebar-row-content-inset) flex flex-col gap-1 rounded-xl border border-border/45 bg-background/55 px-2.5 py-1.5 text-2xs text-sidebar-foreground backdrop-blur-sm dark:bg-white/[0.03]"
+      className="mx-(--sidebar-row-content-inset) flex flex-col gap-1 rounded-xl border border-border/45 bg-background/85 px-2.5 py-1.5 text-2xs text-sidebar-foreground dark:bg-white/[0.03]"
     >
       <div className="flex items-center gap-1.5">
         <button
