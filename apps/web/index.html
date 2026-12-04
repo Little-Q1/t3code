@@ -690,13 +690,17 @@
       if (desktopDisplayName) document.title = desktopDisplayName;
     </script>
     <!-- vite.config.ts stamps the web build's channel into this title. -->
-    <title>T3 Code</title>
+    <title>LittleQ的智能体</title>
   </head>
   <body>
     <div id="root">
       <div id="boot-shell">
-        <div id="boot-shell-card" aria-label="T3 Code splash screen">
-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
+        <div id="boot-shell-card" aria-label="LittleQ的智能体加载中">
+          <div id="boot-shell-logo" style="display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#eff6ff,#dbeafe);border-radius:14px;border:1px solid rgba(59,130,246,0.25);">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="#3b82f6" aria-hidden="true">
+              <path d="M12 2C12.4 7.2 16.8 11.6 22 12C16.8 12.4 12.4 16.8 12 22C11.6 16.8 7.2 12.4 2 12C7.2 11.6 11.6 7.2 12 2Z" />
+            </svg>
+          </div>
           <p id="boot-shell-progress" role="status" aria-live="polite"></p>
         </div>
       </div>

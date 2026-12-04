@@ -233,7 +233,13 @@ export function DraftHeroHeadline({
           }
         >
           <DraftProjectName
-            value={isScratchDraft ? gt`No project` : (activeProjectTitle ?? gt`Choose a project`)}
+            value={
+              isScratchDraft
+                ? gt`No project`
+                : activeProjectTitle === "server"
+                  ? "默认工作区"
+                  : (activeProjectTitle ?? gt`Choose a project`)
+            }
             singleLine
           />
         </TooltipTrigger>
