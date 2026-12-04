@@ -27,9 +27,11 @@ function activateLocale(locale: string): void {
 }
 
 function applyLanguageSetting(): void {
+  const configured = getClientSettings().language;
+  const effectiveLanguage = !configured || configured === "en" ? "zh" : configured;
   // Not desktopBridge.getSystemLocale(): that is the regional/time locale, not the UI language.
   requestedLocale = resolveWebLocaleSelection(
-    getClientSettings().language,
+    effectiveLanguage,
     navigator.languages,
     window.desktopBridge?.getPreferredSystemLanguages(),
   );
