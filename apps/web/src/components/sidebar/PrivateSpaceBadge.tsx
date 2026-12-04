@@ -1,4 +1,4 @@
-import { CheckIcon, CloudIcon, CopyIcon, GlobeIcon, KeyRoundIcon, LockIcon, UserIcon } from "lucide-react";
+import { CheckIcon, CloudIcon, CopyIcon, GlobeIcon, KeyRoundIcon, LockIcon, ShieldCheckIcon, UserIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -9,10 +9,12 @@ import {
   verifyAndToggleGlobalView,
 } from "~/lib/privateSpace";
 import { toastManager } from "../ui/toast";
+import { AdminUsersModal } from "./AdminUsersModal";
 
 export function PrivateSpaceBadge() {
   const space = usePrivateSpace();
   const [expanded, setExpanded] = useState(false);
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [spaceInput, setSpaceInput] = useState("");
   const [passcodeInput, setPasscodeInput] = useState("");
@@ -90,19 +92,20 @@ export function PrivateSpaceBadge() {
         }
       >
         <span className="inline-flex items-center gap-1.5 font-medium">
-          {space.isolateMode ? (
-            <>
-              <LockIcon className="size-3 text-emerald-500" />
-              <span className="text-foreground/85">
-                {isAccountBound ? `${space.accountUsername} · 个人对话` : "仅看我的对话"}
-              </span>
-            </>
+          {space.isServerAdmin ? (
+            <ShieldCheckIcon className="size-3 text-amber-500" />
+          ) : space.isolateMode ? (
+            <LockIcon className="size-3 text-emerald-500" />
           ) : (
-            <>
-              <GlobeIcon className="size-3 text-sky-500" />
-              <span className="text-foreground/85">全部对话视图</span>
-            </>
+            <GlobeIcon className="size-3 text-sky-500" />
           )}
+          <span className="text-foreground/85">
+            {space.isolateMode
+              ? isAccountBound
+                ? `${space.accountUsername}${space.isServerAdmin ? " · 管理员" : " · 个人对话"}`
+                : "仅看我的对话"
+              : "全部对话视图"}
+          </span>
         </span>
         <span className="inline-flex items-center gap-1 font-mono text-[10px] opacity-75">
           {isAccountBound ? (
@@ -141,13 +144,26 @@ export function PrivateSpaceBadge() {
                 立即同步云端记录
               </button>
               {space.isServerAdmin ? (
-                <button
-                  type="button"
-                  onClick={handleToggleGlobal}
-                  className="w-full rounded-md bg-primary/10 px-2 py-1 text-center text-[11px] font-medium text-primary hover:bg-primary/20"
-                >
-                  {space.isolateMode ? "管理员：切换到全部对话视图" : "切回仅看我的对话"}
-                </button>
+                <div className="space-y-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpanded(false);
+                      setAdminModalOpen(true);
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-md bg-sky-600 px-2 py-1.5 text-center text-[11px] font-medium text-white hover:bg-sky-700"
+                  >
+                    <UsersIcon className="size-3.5" />
+                    <span>成员与注册管理后台</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleGlobal}
+                    className="w-full rounded-md bg-primary/10 px-2 py-1 text-center text-[11px] font-medium text-primary hover:bg-primary/20"
+                  >
+                    {space.isolateMode ? "管理员：切换到全部对话视图" : "切回仅看我的对话"}
+                  </button>
+                </div>
               ) : null}
             </>
           ) : (
@@ -221,6 +237,7 @@ export function PrivateSpaceBadge() {
           )}
         </div>
       ) : null}
+      <AdminUsersModal open={adminModalOpen} onClose={() => setAdminModalOpen(false)} />
     </div>
   );
 }

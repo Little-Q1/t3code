@@ -1,4 +1,5 @@
-/* @effect-diagnostics nodeBuiltinImport:off */
+/* @effect-diagnostics nodeBuiltinImport:off globalDate:off */
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -56,12 +57,20 @@ function resolveProxyUser(request: HttpServerRequest.HttpServerRequest): string 
   return cleaned.length > 0 ? cleaned : null;
 }
 
+function getAdminUsername(): string {
+  return (process.env.T3CODE_ADMIN_USER || "littleq").trim().toLowerCase();
+}
+
+function getHtpasswdFilePath(): string {
+  return (process.env.T3CODE_HTPASSWD_FILE || "/etc/nginx/.htpasswd_littleq").trim();
+}
+
 function resolveEffectiveSpaceId(
   request: HttpServerRequest.HttpServerRequest,
   requestedSpaceId: unknown,
 ): { readonly spaceId: string; readonly username: string | null; readonly isAdmin: boolean } {
   const username = resolveProxyUser(request);
-  const adminUser = (process.env.T3CODE_ADMIN_USER || "littleq").trim().toLowerCase();
+  const adminUser = getAdminUsername();
   if (username) {
     const safeUser = username.replace(/[^a-zA-Z0-9_-]+/g, "_");
     return {
@@ -490,6 +499,266 @@ const registerSpaceThreadsRoute = HttpRouter.add(
   ),
 );
 
+interface UserMetaRecord {
+  readonly note?: string;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+interface UserMetaStore {
+  users: Record<string, UserMetaRecord>;
+}
+
+function userMetaStorePath(baseDir: string): string {
+  return path.resolve(baseDir, "userdata", "registered-users-meta.json");
+}
+
+function readUserMetaStore(baseDir: string): UserMetaStore {
+  const filePath = userMetaStorePath(baseDir);
+  try {
+    if (!fs.existsSync(filePath)) return { users: {} };
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<UserMetaStore>;
+    return { users: parsed.users && typeof parsed.users === "object" ? parsed.users : {} };
+  } catch {
+    return { users: {} };
+  }
+}
+
+function writeUserMetaStore(baseDir: string, store: UserMetaStore): void {
+  const filePath = userMetaStorePath(baseDir);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(store, null, 2), "utf8");
+}
+
+function readHtpasswdLines(filePath: string): Array<{ readonly username: string; readonly line: string }> {
+  if (!fs.existsSync(filePath)) return [];
+  const raw = fs.readFileSync(filePath, "utf8");
+  const out: Array<{ readonly username: string; readonly line: string }> = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    out.push({ username: line.slice(0, colon), line });
+  }
+  return out;
+}
+
+function writeHtpasswdAtomic(filePath: string, lines: ReadonlyArray<string>): void {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${filePath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, lines.length > 0 ? `${lines.join("\n")}\n` : "", { mode: 0o644 });
+  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.chmodSync(filePath, 0o644);
+  } catch {
+    // ignore on non-posix
+  }
+}
+
+function hashPasswordSha512(password: string): string {
+  try {
+    return execFileSync("openssl", ["passwd", "-6", "-stdin"], {
+      input: `${password}\n`,
+      encoding: "utf8",
+      windowsHide: true,
+    }).trim();
+  } catch {
+    const hash = crypto.createHash("sha1").update(password).digest("base64");
+    return `{SHA}${hash}`;
+  }
+}
+
+function listRegisteredUsers(baseDir: string): Array<{
+  readonly username: string;
+  readonly isAdmin: boolean;
+  readonly note: string;
+  readonly createdAt: string | null;
+  readonly updatedAt: string | null;
+  readonly threadCount: number;
+}> {
+  const filePath = getHtpasswdFilePath();
+  const entries = readHtpasswdLines(filePath);
+  const ownership = readOwnershipStore(baseDir);
+  const metaStore = readUserMetaStore(baseDir);
+  const adminUser = getAdminUsername();
+
+  return entries.map(({ username }) => {
+    const safeSpace = `user_${username.replace(/[^a-zA-Z0-9_-]+/g, "_")}`;
+    const meta = metaStore.users[username] ?? {};
+    return {
+      username,
+      isAdmin: username.toLowerCase() === adminUser,
+      note: typeof meta.note === "string" ? meta.note : "",
+      createdAt: typeof meta.createdAt === "string" ? meta.createdAt : null,
+      updatedAt: typeof meta.updatedAt === "string" ? meta.updatedAt : null,
+      threadCount: (ownership.spaces[safeSpace] ?? []).length,
+    };
+  });
+}
+
+function upsertRegisteredUser(
+  baseDir: string,
+  input: { readonly username: string; readonly password?: string; readonly note?: string },
+): { readonly ok: true; readonly created: boolean } | { readonly ok: false; readonly error: string } {
+  const username = input.username.trim();
+  if (!/^[a-zA-Z0-9._-]{2,32}$/.test(username)) {
+    return { ok: false, error: "用户名仅支持 2-32 位字母、数字、点、下划线或短横线" };
+  }
+  const filePath = getHtpasswdFilePath();
+  const entries = readHtpasswdLines(filePath);
+  const existingIdx = entries.findIndex((e) => e.username === username);
+  const created = existingIdx === -1;
+
+  const password = typeof input.password === "string" ? input.password : "";
+  if (created && password.length < 4) {
+    return { ok: false, error: "新建账号密码长度不能少于 4 位" };
+  }
+  if (!created && password.length > 0 && password.length < 4) {
+    return { ok: false, error: "新密码长度不能少于 4 位" };
+  }
+
+  const nextLines = entries.map((e) => e.line);
+  if (password.length >= 4) {
+    const hashed = hashPasswordSha512(password);
+    const newLine = `${username}:${hashed}`;
+    if (existingIdx >= 0) {
+      nextLines[existingIdx] = newLine;
+    } else {
+      nextLines.push(newLine);
+    }
+    writeHtpasswdAtomic(filePath, nextLines);
+  }
+
+  const metaStore = readUserMetaStore(baseDir);
+  const now = new Date().toISOString();
+  const prev = metaStore.users[username] ?? {};
+  metaStore.users[username] = {
+    note: typeof input.note === "string" ? input.note.trim().slice(0, 80) : (prev.note ?? ""),
+    createdAt: prev.createdAt ?? now,
+    updatedAt: now,
+  };
+  writeUserMetaStore(baseDir, metaStore);
+  return { ok: true, created };
+}
+
+function deleteRegisteredUser(
+  baseDir: string,
+  usernameRaw: string,
+): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  const username = usernameRaw.trim();
+  if (!username) return { ok: false, error: "请指定要删除的用户名" };
+  if (username.toLowerCase() === getAdminUsername()) {
+    return { ok: false, error: "无法删除超级管理员账号" };
+  }
+  const filePath = getHtpasswdFilePath();
+  const entries = readHtpasswdLines(filePath);
+  const filtered = entries.filter((e) => e.username !== username).map((e) => e.line);
+  if (filtered.length === entries.length) {
+    return { ok: false, error: `账号 ${username} 不存在` };
+  }
+  writeHtpasswdAtomic(filePath, filtered);
+  const metaStore = readUserMetaStore(baseDir);
+  delete metaStore.users[username];
+  writeUserMetaStore(baseDir, metaStore);
+  return { ok: true };
+}
+
+const adminListUsersRoute = HttpRouter.add(
+  "GET",
+  "/api/local-workspace/admin/users",
+  catchAuthErrors(
+    Effect.gen(function* () {
+      yield* authenticateOperate();
+      const config = yield* ServerConfig.ServerConfig;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const identity = resolveEffectiveSpaceId(request, null);
+      if (!identity.isAdmin) {
+        return yield* HttpServerResponse.json(
+          { ok: false, error: "仅管理员账号有权访问后台成员管理" },
+          { status: 403 },
+        );
+      }
+      return yield* HttpServerResponse.json({
+        ok: true,
+        adminUser: identity.username,
+        users: listRegisteredUsers(config.baseDir),
+      });
+    }),
+  ),
+);
+
+const adminUpsertUserRoute = HttpRouter.add(
+  "POST",
+  "/api/local-workspace/admin/users",
+  catchAuthErrors(
+    Effect.gen(function* () {
+      yield* authenticateOperate();
+      const config = yield* ServerConfig.ServerConfig;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const identity = resolveEffectiveSpaceId(request, null);
+      if (!identity.isAdmin) {
+        return yield* HttpServerResponse.json(
+          { ok: false, error: "仅管理员账号有权注册或修改成员账号" },
+          { status: 403 },
+        );
+      }
+      const body = (yield* request.json) as {
+        readonly username?: string;
+        readonly password?: string;
+        readonly note?: string;
+      };
+      const result = upsertRegisteredUser(config.baseDir, {
+        username: typeof body?.username === "string" ? body.username : "",
+        ...(typeof body?.password === "string" ? { password: body.password } : {}),
+        ...(typeof body?.note === "string" ? { note: body.note } : {}),
+      });
+      if (!result.ok) {
+        return yield* HttpServerResponse.json(result, { status: 400 });
+      }
+      return yield* HttpServerResponse.json({
+        ok: true,
+        created: result.created,
+        users: listRegisteredUsers(config.baseDir),
+      });
+    }),
+  ),
+);
+
+const adminDeleteUserRoute = HttpRouter.add(
+  "POST",
+  "/api/local-workspace/admin/users/delete",
+  catchAuthErrors(
+    Effect.gen(function* () {
+      yield* authenticateOperate();
+      const config = yield* ServerConfig.ServerConfig;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const identity = resolveEffectiveSpaceId(request, null);
+      if (!identity.isAdmin) {
+        return yield* HttpServerResponse.json(
+          { ok: false, error: "仅管理员账号有权删除成员账号" },
+          { status: 403 },
+        );
+      }
+      const body = (yield* request.json) as { readonly username?: string };
+      const result = deleteRegisteredUser(
+        config.baseDir,
+        typeof body?.username === "string" ? body.username : "",
+      );
+      if (!result.ok) {
+        return yield* HttpServerResponse.json(result, { status: 400 });
+      }
+      return yield* HttpServerResponse.json({
+        ok: true,
+        users: listRegisteredUsers(config.baseDir),
+      });
+    }),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   meRoute,
   ensureSpaceRoute,
@@ -498,4 +767,7 @@ export const layer = Layer.mergeAll(
   pullFilesRoute,
   getSpaceThreadsRoute,
   registerSpaceThreadsRoute,
+  adminListUsersRoute,
+  adminUpsertUserRoute,
+  adminDeleteUserRoute,
 );
