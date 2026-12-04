@@ -46,6 +46,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
+import { LocalFolderBridgeButton } from "./LocalFolderBridgeButton";
 import { TriageDraftHero } from "./TriageDraftHero";
 
 const ADD_PROJECT_VALUE = "add-project";
@@ -394,6 +395,10 @@ export function DraftHeroHeadline({
             {projectSelector}
           </span>
         ) : null}
+        <LocalFolderBridgeButton
+          draftId={draftId}
+          environmentId={activeProjectRef?.environmentId ?? primaryEnvironmentId}
+        />
       </div>
     </div>
   );

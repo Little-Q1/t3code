@@ -2,6 +2,8 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
 import { attachSidebarTree } from "../lib/sidebarTree";
+import { usePrivateSpace } from "../lib/privateSpace";
+import { PrivateSpaceBadge } from "./sidebar/PrivateSpaceBadge";
 import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
@@ -1161,7 +1163,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ),
           ),
         );
-  const threads = useQuietThreadShells();
+  const privateSpace = usePrivateSpace();
+  const allQuietThreads = useQuietThreadShells();
+  const ownedThreadIdSet = new Set(privateSpace.ownedThreadIds);
+  const threads = privateSpace.isolateMode
+    ? allQuietThreads.filter((thread) => {
+        if (ownedThreadIdSet.has(thread.id)) return true;
+        const parentRef = (thread as { readonly parentLink?: { readonly parentThreadId?: string } })
+          .parentLink?.parentThreadId;
+        return parentRef != null && ownedThreadIdSet.has(parentRef);
+      })
+    : allQuietThreads;
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -3471,6 +3483,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            <PrivateSpaceBadge />
           </SidebarGroup>
         }
       >
