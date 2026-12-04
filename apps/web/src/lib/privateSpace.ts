@@ -7,6 +7,7 @@ export interface PrivateSpaceState {
   readonly spaceId: string;
   readonly accountUsername: string | null;
   readonly isServerAdmin: boolean;
+  readonly pendingCount: number;
   readonly isolateMode: boolean;
   readonly adminUnlocked: boolean;
   readonly ownedThreadIds: ReadonlyArray<string>;
@@ -36,6 +37,7 @@ function loadInitialState(): PrivateSpaceState {
       spaceId: "sp_ssr_default",
       accountUsername: null,
       isServerAdmin: false,
+      pendingCount: 0,
       isolateMode: defaultIsolate,
       adminUnlocked: false,
       ownedThreadIds: [],
@@ -59,6 +61,7 @@ function loadInitialState(): PrivateSpaceState {
         spaceId,
         accountUsername: typeof parsed.accountUsername === "string" ? parsed.accountUsername : null,
         isServerAdmin: parsed.isServerAdmin === true,
+        pendingCount: 0,
         isolateMode,
         adminUnlocked,
         ownedThreadIds,
@@ -71,6 +74,7 @@ function loadInitialState(): PrivateSpaceState {
     spaceId: generateSpaceId(),
     accountUsername: null,
     isServerAdmin: false,
+    pendingCount: 0,
     isolateMode: defaultIsolate,
     adminUnlocked: false,
     ownedThreadIds: [],
@@ -150,6 +154,7 @@ export async function syncPrivateSpaceFromServer(spaceId = currentState.spaceId)
       username?: string | null;
       spaceId?: string;
       isAdmin?: boolean;
+      pendingCount?: number;
       threadIds?: string[];
     };
     if (!data?.ok) return;
@@ -158,6 +163,10 @@ export async function syncPrivateSpaceFromServer(spaceId = currentState.spaceId)
     const serverUsername = typeof data.username === "string" && data.username ? data.username : null;
     const serverSpaceId = typeof data.spaceId === "string" && data.spaceId ? data.spaceId : currentState.spaceId;
     const isServerAdmin = data.isAdmin === true;
+    const pendingCount =
+      typeof data.pendingCount === "number" && Number.isFinite(data.pendingCount)
+        ? Math.max(0, data.pendingCount)
+        : 0;
 
     // When authenticated via server account gate, server thread ownership is authoritative
     // so logging in on any device/browser immediately shows that user's own history only.
@@ -173,6 +182,7 @@ export async function syncPrivateSpaceFromServer(spaceId = currentState.spaceId)
       spaceId: serverSpaceId,
       accountUsername: serverUsername,
       isServerAdmin,
+      pendingCount,
       adminUnlocked: isServerAdmin ? true : currentState.adminUnlocked,
       isolateMode: nextIsolateMode,
       ownedThreadIds: nextOwned,
@@ -220,17 +230,30 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+export function setPendingCount(pendingCount: number): void {
+  const safe = Math.max(0, Math.floor(pendingCount));
+  if (currentState.pendingCount === safe) return;
+  emit({ ...currentState, pendingCount: safe });
+}
+
 export function usePrivateSpace(): PrivateSpaceState {
   const state = useSyncExternalStore(subscribe, getPrivateSpaceState, getPrivateSpaceState);
   useEffect(() => {
     if (meSyncStarted) return;
     meSyncStarted = true;
     void syncPrivateSpaceFromServer(state.spaceId);
-    // Retry once shortly after initial auto-auth cookie settles on first visit
     const timer = window.setTimeout(() => {
       void syncPrivateSpaceFromServer(getPrivateSpaceId());
     }, 1500);
-    return () => window.clearTimeout(timer);
+    const poll = window.setInterval(() => {
+      if (getPrivateSpaceState().isServerAdmin) {
+        void syncPrivateSpaceFromServer(getPrivateSpaceId());
+      }
+    }, 60_000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(poll);
+    };
   }, [state.spaceId]);
   return state;
 }

@@ -1,5 +1,9 @@
 import {
+  CheckCircle2Icon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ClockIcon,
   CopyIcon,
   KeyRoundIcon,
   Loader2Icon,
@@ -8,11 +12,13 @@ import {
   Trash2Icon,
   UserPlusIcon,
   UsersIcon,
+  XCircleIcon,
   XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { setPendingCount } from "~/lib/privateSpace";
 import { toastManager } from "../ui/toast";
 
 interface RegisteredUserEntry {
@@ -24,6 +30,13 @@ interface RegisteredUserEntry {
   readonly threadCount: number;
 }
 
+interface PendingRegistrationEntry {
+  readonly username: string;
+  readonly note: string;
+  readonly ip: string;
+  readonly requestedAt: string;
+}
+
 interface AdminUsersModalProps {
   readonly open: boolean;
   readonly onClose: () => void;
@@ -31,8 +44,10 @@ interface AdminUsersModalProps {
 
 export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
   const [users, setUsers] = useState<ReadonlyArray<RegisteredUserEntry>>([]);
+  const [pending, setPending] = useState<ReadonlyArray<PendingRegistrationEntry>>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [note, setNote] = useState("");
@@ -54,16 +69,21 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
       const data = (await res.json()) as {
         ok?: boolean;
         users?: RegisteredUserEntry[];
+        pending?: PendingRegistrationEntry[];
         error?: string;
       };
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || `加载成员列表失败 (${res.status})`);
+        throw new Error(data.error || `加载后台数据失败 (${res.status})`);
       }
-      setUsers(Array.isArray(data.users) ? data.users : []);
+      const nextUsers = Array.isArray(data.users) ? data.users : [];
+      const nextPending = Array.isArray(data.pending) ? data.pending : [];
+      setUsers(nextUsers);
+      setPending(nextPending);
+      setPendingCount(nextPending.length);
     } catch (err) {
       toastManager.add({
         type: "error",
-        title: "加载成员列表失败",
+        title: "加载后台数据失败",
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -78,6 +98,52 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
   }, [open, loadUsers]);
 
   if (!open) return null;
+
+  const handleReview = async (targetUser: string, action: "approve" | "reject") => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/local-workspace/admin/registrations/review", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: targetUser, action }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        users?: RegisteredUserEntry[];
+        pending?: PendingRegistrationEntry[];
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `审核操作失败 (${res.status})`);
+      }
+      if (Array.isArray(data.users)) setUsers(data.users);
+      if (Array.isArray(data.pending)) {
+        setPending(data.pending);
+        setPendingCount(data.pending.length);
+      }
+      toastManager.add({
+        type: action === "approve" ? "success" : "info",
+        title:
+          action === "approve"
+            ? `已同意「${targetUser}」的注册申请`
+            : `已拒绝「${targetUser}」的注册申请`,
+        description:
+          action === "approve"
+            ? "账号已秒级激活，对方现在可以用自己设置的密码直接登录"
+            : "已从待审核队列中移除",
+      });
+    } catch (err) {
+      toastManager.add({
+        type: "error",
+        title: "审核操作失败",
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleCreateUser = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -117,7 +183,7 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
       setNote("");
       toastManager.add({
         type: "success",
-        title: data.created ? `已注册新账号「${u}」` : `已更新账号「${u}」密码`,
+        title: data.created ? `已开通新账号「${u}」` : `已更新账号「${u}」密码`,
         description: "已实时生效，对方现在即可直接登录使用",
       });
     } catch (err) {
@@ -133,10 +199,7 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
 
   const handleResetPassword = async (targetUser: string) => {
     if (submitting || resetPassword.length < 4) {
-      toastManager.add({
-        type: "error",
-        title: "新密码至少 4 位",
-      });
+      toastManager.add({ type: "error", title: "新密码至少 4 位" });
       return;
     }
     setSubmitting(true);
@@ -162,6 +225,7 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
       toastManager.add({
         type: "success",
         title: `已重置「${targetUser}」的登录密码`,
+        description: "该账号旧设备的登录态已自动失效",
       });
     } catch (err) {
       toastManager.add({
@@ -176,7 +240,7 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
 
   const handleDeleteUser = async (targetUser: string) => {
     if (submitting) return;
-    if (!window.confirm(`确定要删除账号「${targetUser}」吗？删除后对方将立即无法登录。`)) {
+    if (!window.confirm(`确定要删除账号「${targetUser}」吗？删除后对方所有设备会立即被踢下线。`)) {
       return;
     }
     setSubmitting(true);
@@ -213,12 +277,13 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
 
   const copyInviteText = () => {
     if (!lastCreatedInvite) return;
-    const origin = typeof window !== "undefined" ? window.location.origin : "https://ai.littleq010806.online";
+    const origin =
+      typeof window !== "undefined" ? window.location.origin : "https://ai.littleq010806.online";
     const text = `LittleQ的智能体\n网址：${origin}\n账号：${lastCreatedInvite.username}\n密码：${lastCreatedInvite.password}\n（登录后即可直接使用，历史对话按您的账号独立保存在云端）`;
     void navigator.clipboard?.writeText(text).then(() => {
       setCopiedInvite(true);
       setTimeout(() => setCopiedInvite(false), 1800);
-      toastManager.add({ type: "success", title: "已复制登录邀请信息" });
+      toastManager.add({ type: "success", title: "已复制登录信息" });
     });
   };
 
@@ -238,9 +303,9 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
               <UsersIcon className="size-4" />
             </span>
             <div>
-              <h2 className="text-sm font-semibold text-foreground">成员与注册管理后台</h2>
+              <h2 className="text-sm font-semibold text-foreground">注册审核与成员管理后台</h2>
               <p className="text-xs text-muted-foreground">
-                仅管理员可见 · 开设账号实时生效，每人独立保存云端历史对话
+                朋友在登录页提交注册申请后，您在此一键审核通过或拒绝
               </p>
             </div>
           </div>
@@ -267,78 +332,89 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
 
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
-          {/* Create / Register form */}
-          <form
-            onSubmit={(e) => void handleCreateUser(e)}
-            className="space-y-3 rounded-xl border border-border/80 bg-card p-4"
-          >
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <UserPlusIcon className="size-3.5 text-sky-500" />
-              <span>注册新成员 / 新增账号</span>
-            </div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="用户名（如 xiaoming）"
-                className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-sky-500"
-              />
-              <input
-                type="text"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="登录密码（至少4位）"
-                className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-sky-500"
-              />
-              <input
-                type="text"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="备注（可选，如 室友）"
-                className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-sky-500"
-              />
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-muted-foreground">
-                用户名仅支持字母、数字、点、下划线或短横线
-              </span>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50"
-              >
-                {submitting ? (
-                  <Loader2Icon className="size-3.5 animate-spin" />
-                ) : (
-                  <UserPlusIcon className="size-3.5" />
-                )}
-                <span>立即注册开通</span>
-              </button>
-            </div>
-
-            {lastCreatedInvite ? (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-xs">
-                <div className="truncate text-emerald-700 dark:text-emerald-300">
-                  已开通 <span className="font-mono font-semibold">{lastCreatedInvite.username}</span> /{" "}
-                  <span className="font-mono font-semibold">{lastCreatedInvite.password}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={copyInviteText}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
-                >
-                  {copiedInvite ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
-                  <span>{copiedInvite ? "已复制" : "复制发送给朋友"}</span>
-                </button>
+          {/* Pending Registration Requests */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                <ClockIcon className="size-3.5 text-amber-500" />
+                <span>待审核注册申请</span>
+                {pending.length > 0 ? (
+                  <span className="rounded-full bg-rose-500 px-2 py-0.5 text-[10px] font-semibold text-white">
+                    {pending.length}
+                  </span>
+                ) : null}
               </div>
-            ) : null}
-          </form>
+              <span className="text-[11px] text-muted-foreground">
+                通过后立即生效，对方即可直接登录
+              </span>
+            </div>
 
-          {/* Users list */}
+            {pending.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-border/80 bg-card/50 px-4 py-5 text-center text-xs text-muted-foreground">
+                当前暂无待审核的注册申请（朋友打开登录页点「申请注册」提交后会出现在这里）
+              </div>
+            ) : (
+              <div className="divide-y divide-border/70 rounded-xl border border-amber-500/35 bg-amber-500/5">
+                {pending.map((item) => (
+                  <div
+                    key={item.username}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-semibold text-foreground">
+                          {item.username}
+                        </span>
+                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          待审核
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-foreground/90">
+                        申请说明：{item.note || "（未填写）"}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-muted-foreground">
+                        {item.requestedAt
+                          ? `提交于 ${new Date(item.requestedAt).toLocaleString("zh-CN", {
+                              month: "2-digit",
+                              day: "2-digit",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}`
+                          : ""}
+                        {item.ip ? ` · IP ${item.ip}` : ""}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void handleReview(item.username, "approve")}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <CheckCircle2Icon className="size-3.5" />
+                        <span>同意通过</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void handleReview(item.username, "reject")}
+                        className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-muted-foreground hover:border-red-500/40 hover:text-red-600 disabled:opacity-50"
+                      >
+                        <XCircleIcon className="size-3.5" />
+                        <span>拒绝</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Approved Users List */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs font-semibold text-foreground">
-              <span>已注册成员 ({users.length})</span>
+              <span>已通过成员 ({users.length})</span>
             </div>
 
             {loading && users.length === 0 ? (
@@ -363,7 +439,7 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
                             </span>
                           ) : (
                             <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
-                              普通成员
+                              正式成员
                             </span>
                           )}
                           {user.note ? (
@@ -375,7 +451,7 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
                         <div className="mt-0.5 text-[11px] text-muted-foreground">
                           云端历史对话：{user.threadCount} 条
                           {user.createdAt
-                            ? ` · 创建于 ${new Date(user.createdAt).toLocaleString("zh-CN", {
+                            ? ` · 加入于 ${new Date(user.createdAt).toLocaleString("zh-CN", {
                                 month: "2-digit",
                                 day: "2-digit",
                                 hour: "2-digit",
@@ -405,7 +481,7 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
                             className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 px-2.5 py-1 text-[11px] text-red-600 hover:bg-red-500/10 dark:text-red-400"
                           >
                             <Trash2Icon className="size-3" />
-                            <span>删除</span>
+                            <span>移除</span>
                           </button>
                         ) : null}
                       </div>
@@ -434,6 +510,92 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
                 ))}
               </div>
             )}
+          </div>
+
+          {/* Optional collapsible manual account creation */}
+          <div className="rounded-xl border border-border/70 bg-card/60">
+            <button
+              type="button"
+              onClick={() => setManualOpen((v) => !v)}
+              className="flex w-full items-center justify-between px-4 py-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <UserPlusIcon className="size-3.5" />
+                <span>手动代开账号（可选）</span>
+              </span>
+              {manualOpen ? (
+                <ChevronDownIcon className="size-3.5" />
+              ) : (
+                <ChevronRightIcon className="size-3.5" />
+              )}
+            </button>
+
+            {manualOpen ? (
+              <form
+                onSubmit={(e) => void handleCreateUser(e)}
+                className="space-y-3 border-t border-border/60 p-4"
+              >
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="用户名"
+                    className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-sky-500"
+                  />
+                  <input
+                    type="text"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="登录密码（至少4位）"
+                    className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-sky-500"
+                  />
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="备注（可选）"
+                    className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+                  >
+                    {submitting ? (
+                      <Loader2Icon className="size-3.5 animate-spin" />
+                    ) : (
+                      <UserPlusIcon className="size-3.5" />
+                    )}
+                    <span>直接开通</span>
+                  </button>
+                </div>
+
+                {lastCreatedInvite ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-xs">
+                    <div className="truncate text-emerald-700 dark:text-emerald-300">
+                      已更新{" "}
+                      <span className="font-mono font-semibold">{lastCreatedInvite.username}</span> /{" "}
+                      <span className="font-mono font-semibold">{lastCreatedInvite.password}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={copyInviteText}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
+                    >
+                      {copiedInvite ? (
+                        <CheckIcon className="size-3" />
+                      ) : (
+                        <CopyIcon className="size-3" />
+                      )}
+                      <span>{copiedInvite ? "已复制" : "复制登录信息"}</span>
+                    </button>
+                  </div>
+                ) : null}
+              </form>
+            ) : null}
           </div>
         </div>
       </div>

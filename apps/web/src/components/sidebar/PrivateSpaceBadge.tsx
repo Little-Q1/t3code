@@ -1,4 +1,4 @@
-import { CheckIcon, CloudIcon, CopyIcon, GlobeIcon, KeyRoundIcon, LockIcon, ShieldCheckIcon, UserIcon, UsersIcon } from "lucide-react";
+import { CheckIcon, CloudIcon, CopyIcon, GlobeIcon, KeyRoundIcon, LockIcon, LogOutIcon, ShieldCheckIcon, UserIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -107,8 +107,12 @@ export function PrivateSpaceBadge() {
               : "全部对话视图"}
           </span>
         </span>
-        <span className="inline-flex items-center gap-1 font-mono text-[10px] opacity-75">
-          {isAccountBound ? (
+        <span className="inline-flex items-center gap-1 font-mono text-[10px] opacity-85">
+          {space.isServerAdmin && space.pendingCount > 0 ? (
+            <span className="rounded-full bg-rose-500 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-white">
+              待审 {space.pendingCount}
+            </span>
+          ) : isAccountBound ? (
             <>
               <CloudIcon className="size-3 text-emerald-500" />
               <span>云端同步</span>
@@ -154,7 +158,9 @@ export function PrivateSpaceBadge() {
                     className="flex w-full items-center justify-center gap-1.5 rounded-md bg-sky-600 px-2 py-1.5 text-center text-[11px] font-medium text-white hover:bg-sky-700"
                   >
                     <UsersIcon className="size-3.5" />
-                    <span>成员与注册管理后台</span>
+                    <span>
+                      注册审核与成员管理{space.pendingCount > 0 ? ` (${space.pendingCount})` : ""}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -165,6 +171,13 @@ export function PrivateSpaceBadge() {
                   </button>
                 </div>
               ) : null}
+              <a
+                href="/portal/logout"
+                className="flex w-full items-center justify-center gap-1 rounded-md border border-border/70 px-2 py-1 text-center text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <LogOutIcon className="size-3" />
+                <span>退出登录 / 切换账号</span>
+              </a>
             </>
           ) : (
             <>

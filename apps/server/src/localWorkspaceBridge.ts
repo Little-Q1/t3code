@@ -308,11 +308,13 @@ const meRoute = HttpRouter.add(
       const identity = resolveEffectiveSpaceId(request, querySpaceId);
       const store = readOwnershipStore(config.baseDir);
       const threadIds = store.spaces[identity.spaceId] ?? [];
+      const pendingCount = identity.isAdmin ? readPendingRegistrations(config.baseDir).length : 0;
       return yield* HttpServerResponse.json({
         ok: true,
         username: identity.username,
         spaceId: identity.spaceId,
         isAdmin: identity.isAdmin,
+        pendingCount,
         threadIds,
       });
     }),
@@ -667,6 +669,104 @@ function deleteRegisteredUser(
   return { ok: true };
 }
 
+interface PendingRegistrationRecord {
+  readonly username: string;
+  readonly passwordHash: string;
+  readonly note: string;
+  readonly ip?: string;
+  readonly requestedAt: string;
+}
+
+interface PendingRegistrationsStore {
+  pending: PendingRegistrationRecord[];
+}
+
+function pendingStorePath(baseDir: string): string {
+  return path.resolve(baseDir, "userdata", "pending-registrations.json");
+}
+
+function readPendingRegistrations(baseDir: string): PendingRegistrationRecord[] {
+  const filePath = pendingStorePath(baseDir);
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<PendingRegistrationsStore>;
+    if (!Array.isArray(parsed.pending)) return [];
+    return parsed.pending.filter(
+      (item): item is PendingRegistrationRecord =>
+        item !== null &&
+        typeof item === "object" &&
+        typeof item.username === "string" &&
+        typeof item.passwordHash === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writePendingRegistrations(
+  baseDir: string,
+  pending: ReadonlyArray<PendingRegistrationRecord>,
+): void {
+  const filePath = pendingStorePath(baseDir);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify({ pending }, null, 2), "utf8");
+  fs.renameSync(tmp, filePath);
+}
+
+function listPublicPendingRegistrations(baseDir: string): Array<{
+  readonly username: string;
+  readonly note: string;
+  readonly ip: string;
+  readonly requestedAt: string;
+}> {
+  return readPendingRegistrations(baseDir).map((item) => ({
+    username: item.username,
+    note: typeof item.note === "string" ? item.note : "",
+    ip: typeof item.ip === "string" ? item.ip : "",
+    requestedAt: typeof item.requestedAt === "string" ? item.requestedAt : "",
+  }));
+}
+
+function reviewPendingRegistration(
+  baseDir: string,
+  usernameRaw: string,
+  action: "approve" | "reject",
+): { readonly ok: true; readonly username: string; readonly action: "approve" | "reject" } | { readonly ok: false; readonly error: string } {
+  const username = usernameRaw.trim();
+  const pending = readPendingRegistrations(baseDir);
+  const target = pending.find((item) => item.username === username);
+  if (!target) {
+    return { ok: false, error: `未找到「${username}」的待审核申请` };
+  }
+
+  if (action === "approve") {
+    if (!/^[a-zA-Z0-9._-]{2,32}$/.test(target.username)) {
+      return { ok: false, error: "申请用户名格式无效" };
+    }
+    const filePath = getHtpasswdFilePath();
+    const entries = readHtpasswdLines(filePath);
+    const nextLines = entries
+      .filter((e) => e.username !== target.username)
+      .map((e) => e.line);
+    nextLines.push(`${target.username}:${target.passwordHash}`);
+    writeHtpasswdAtomic(filePath, nextLines);
+
+    const metaStore = readUserMetaStore(baseDir);
+    const now = new Date().toISOString();
+    metaStore.users[target.username] = {
+      note: (target.note || "").trim().slice(0, 80),
+      createdAt: target.requestedAt || now,
+      updatedAt: now,
+    };
+    writeUserMetaStore(baseDir, metaStore);
+  }
+
+  const remaining = pending.filter((item) => item.username !== username);
+  writePendingRegistrations(baseDir, remaining);
+  return { ok: true, username, action };
+}
+
 const adminListUsersRoute = HttpRouter.add(
   "GET",
   "/api/local-workspace/admin/users",
@@ -685,6 +785,48 @@ const adminListUsersRoute = HttpRouter.add(
       return yield* HttpServerResponse.json({
         ok: true,
         adminUser: identity.username,
+        pending: listPublicPendingRegistrations(config.baseDir),
+        users: listRegisteredUsers(config.baseDir),
+      });
+    }),
+  ),
+);
+
+const adminReviewRegistrationRoute = HttpRouter.add(
+  "POST",
+  "/api/local-workspace/admin/registrations/review",
+  catchAuthErrors(
+    Effect.gen(function* () {
+      yield* authenticateOperate();
+      const config = yield* ServerConfig.ServerConfig;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const identity = resolveEffectiveSpaceId(request, null);
+      if (!identity.isAdmin) {
+        return yield* HttpServerResponse.json(
+          { ok: false, error: "仅管理员账号有权审核注册申请" },
+          { status: 403 },
+        );
+      }
+      const body = (yield* request.json) as {
+        readonly username?: string;
+        readonly action?: string;
+      };
+      const action = body?.action === "approve" || body?.action === "reject" ? body.action : null;
+      if (!action || typeof body?.username !== "string") {
+        return yield* HttpServerResponse.json(
+          { ok: false, error: "请提供有效的用户名与审核动作" },
+          { status: 400 },
+        );
+      }
+      const result = reviewPendingRegistration(config.baseDir, body.username, action);
+      if (!result.ok) {
+        return yield* HttpServerResponse.json(result, { status: 400 });
+      }
+      return yield* HttpServerResponse.json({
+        ok: true,
+        action,
+        username: result.username,
+        pending: listPublicPendingRegistrations(config.baseDir),
         users: listRegisteredUsers(config.baseDir),
       });
     }),
@@ -768,6 +910,7 @@ export const layer = Layer.mergeAll(
   getSpaceThreadsRoute,
   registerSpaceThreadsRoute,
   adminListUsersRoute,
+  adminReviewRegistrationRoute,
   adminUpsertUserRoute,
   adminDeleteUserRoute,
 );
