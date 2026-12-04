@@ -1,3 +1,4 @@
+/* @effect-diagnostics globalFetch:off */
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import type {
@@ -81,13 +82,33 @@ function primarySocketUrl(
   target: PrimaryConnectionTarget,
   clientMetadata: AuthClientPresentationMetadata | undefined,
   owners: ClientOwnerParams,
+  wsTicket?: string | null,
 ): string {
   const url = new URL(target.wsBaseUrl);
   if (url.pathname === "" || url.pathname === "/") {
     url.pathname = "/ws";
   }
+  if (wsTicket) {
+    url.searchParams.set("wsTicket", wsTicket);
+  }
   appendClientConnectionParams(url, clientMetadata, "direct", owners);
   return url.toString();
+}
+
+async function fetchPrimaryBrowserWsTicket(httpBaseUrl: string): Promise<string | null> {
+  if (typeof window === "undefined" || typeof fetch !== "function") return null;
+  try {
+    const ticketUrl = new URL("/api/auth/websocket-ticket/rpc", httpBaseUrl).toString();
+    const res = await fetch(ticketUrl, {
+      method: "POST",
+      credentials: "include",
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { readonly ticket?: unknown };
+    return typeof data?.ticket === "string" && data.ticket.length > 0 ? data.ticket : null;
+  } catch {
+    return null;
+  }
 }
 
 const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary")(function* () {
@@ -100,11 +121,17 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
   ) {
     const bearerToken = yield* auth.bearerToken;
     if (Option.isNone(bearerToken)) {
+      const wsTicket = yield* Effect.promise(() => fetchPrimaryBrowserWsTicket(target.httpBaseUrl));
       return {
         environmentId: target.environmentId,
         label: target.label,
         httpBaseUrl: target.httpBaseUrl,
-        socketUrl: primarySocketUrl(target, presentation.metadata, yield* readClientOwnerParams),
+        socketUrl: primarySocketUrl(
+          target,
+          presentation.metadata,
+          yield* readClientOwnerParams,
+          wsTicket,
+        ),
         httpAuthorization: null,
         target,
       } satisfies PreparedConnection;
