@@ -57,9 +57,42 @@ export function SidebarThreadHeader({
     : gt`New thread`;
 
   return (
-    <div className="flex items-center gap-1">
-      <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
-        <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
+    <div className="flex flex-col gap-1.5">
+      {/* Clean Gemini / Codex style New Chat row */}
+      <div className="flex items-center gap-1">
+        <SharedTooltipTrigger
+          render={
+            <button
+              type="button"
+              disabled={newThreadDisabled}
+              onClick={onNewThread}
+              className="inline-flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-xl px-2.5 text-sm font-medium text-foreground/90 transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.06] disabled:pointer-events-none disabled:opacity-50"
+            >
+              <SquarePenIcon className="size-4 shrink-0 text-[#3b82f6] dark:text-[#60a5fa]" aria-hidden="true" />
+              <span className="truncate">发起新对话</span>
+            </button>
+          }
+          label={
+            showNewThreadInProjectHint ? (
+              <span className="flex flex-col gap-0.5">
+                <span>{newThreadLabel}</span>
+                <span className="text-muted-foreground">
+                  {newThreadInProjectShortcutLabel
+                    ? gt`New thread in current project: Shift+click (${{ shortcut: newThreadInProjectShortcutLabel }})`
+                    : gt`New thread in current project: Shift+click`}
+                </span>
+              </span>
+            ) : (
+              newThreadLabel
+            )
+          }
+        />
+        {hasProjects ? projectScope : null}
+      </div>
+
+      {/* Compact borderless search input */}
+      <div className="flex h-8 min-w-0 items-center gap-2 rounded-xl bg-black/[0.04] px-2.5 py-1 text-sm text-sidebar-muted-foreground transition-colors hover:bg-black/[0.06] hover:text-sidebar-foreground focus-within:bg-background/90 focus-within:ring-1 focus-within:ring-ring/40 focus-within:text-sidebar-foreground dark:bg-white/[0.05] dark:hover:bg-white/[0.08]">
+        <SearchIcon className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
         <SidebarInput
           ref={searchInputRef}
           nativeInput
@@ -67,7 +100,7 @@ export function SidebarThreadHeader({
           value={searchQuery}
           onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
           onKeyDown={onSearchKeyDown}
-          placeholder={gt({ context: "search field placeholder" })`Search`}
+          placeholder="搜索对话"
           aria-label={gt`Search threads`}
           role="combobox"
           aria-autocomplete="list"
@@ -95,30 +128,6 @@ export function SidebarThreadHeader({
             <XIcon className="size-3" />
           </Button>
         ) : null}
-      </div>
-      <div className="flex shrink-0 items-center">
-        {hasProjects ? projectScope : null}
-        <SidebarHeaderIconButton
-          label={gt`New thread`}
-          tooltip={
-            showNewThreadInProjectHint ? (
-              <span className="flex flex-col gap-0.5">
-                <span>{newThreadLabel}</span>
-                <span className="text-muted-foreground">
-                  {newThreadInProjectShortcutLabel
-                    ? gt`New thread in current project: Shift+click (${{ shortcut: newThreadInProjectShortcutLabel }})`
-                    : gt`New thread in current project: Shift+click`}
-                </span>
-              </span>
-            ) : (
-              newThreadLabel
-            )
-          }
-          disabled={newThreadDisabled}
-          onClick={onNewThread}
-        >
-          <SquarePenIcon />
-        </SidebarHeaderIconButton>
       </div>
     </div>
   );

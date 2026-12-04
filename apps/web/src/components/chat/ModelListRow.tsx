@@ -70,7 +70,8 @@ export const ModelListRow = memo(function ModelListRow(props: {
       />
       <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
         <div
-          className="min-w-0 truncate text-sm font-normal leading-snug"
+          translate="no"
+          className="notranslate min-w-0 truncate text-sm font-normal leading-snug"
           // Names the row in full on hover only when it is cut off.
           onPointerEnter={(event) => {
             const name = event.currentTarget;
@@ -83,7 +84,10 @@ export const ModelListRow = memo(function ModelListRow(props: {
         </div>
         {props.isSelected ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
         {props.subProvider ? (
-          <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
+          <span
+            translate="no"
+            className="notranslate min-w-0 shrink truncate text-xs text-muted-foreground/70"
+          >
             {props.subProvider}
           </span>
         ) : null}

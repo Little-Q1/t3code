@@ -159,8 +159,8 @@ export function describeComposerEffort(
         )}
       >
         {word ? (
-          <span data-composer-control-label className="max-w-24 truncate">
-            {word}
+          <span translate="no" data-composer-control-label className="notranslate max-w-24 truncate">
+            {localizeOptionValue(word)}
           </span>
         ) : glyph ? (
           <EffortGlyph count={glyph.count} filled={glyph.filled} size={size} />
@@ -187,6 +187,49 @@ export function describeComposerEffort(
 const COLUMN_ROW =
   "flex h-8 w-full shrink-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-sm text-foreground outline-none hover:bg-foreground/[0.09] focus-visible:bg-foreground/[0.09] disabled:cursor-not-allowed disabled:opacity-64";
 const COLUMN_LABEL = "px-2 pt-1.5 pb-1 font-medium text-muted-foreground text-xs";
+
+function localizeOptionLabel(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  if (
+    key === "reasoning effort" ||
+    key === "thinking effort" ||
+    key === "thinking level" ||
+    key === "effort"
+  ) {
+    return "思考深度";
+  }
+  if (key === "thinking" || key === "extended thinking") return "深度思考";
+  if (key === "mode" || key === "session mode") return "会话模式";
+  if (key === "context window") return "上下文窗口";
+  if (key === "speed") return "响应速度";
+  if (key === "options") return "选项";
+  return raw;
+}
+
+function localizeOptionValue(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  switch (key) {
+    case "off":
+    case "none":
+      return "关闭";
+    case "minimal":
+      return "极简";
+    case "low":
+      return "低";
+    case "medium":
+      return "中等";
+    case "high":
+      return "高";
+    case "xhigh":
+      return "极高";
+    case "max":
+      return "最高";
+    case "on":
+      return "开启";
+    default:
+      return raw;
+  }
+}
 
 function ColumnRow(props: {
   label: string;
@@ -283,8 +326,10 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
           const value = traits.currentLabel(descriptor);
           return value ? (
             <div key={descriptor.id}>
-              <div className={COLUMN_LABEL}>{descriptor.label}</div>
-              <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">{value}</div>
+              <div className={COLUMN_LABEL}>{localizeOptionLabel(descriptor.label)}</div>
+              <div translate="no" className="notranslate px-2 pb-1.5 text-muted-foreground/80 text-xs">
+                {localizeOptionValue(value)}
+              </div>
             </div>
           ) : null;
         })}
@@ -439,7 +484,7 @@ function OptionMenuRow(props: {
           />
         }
       >
-        <OptionRowText label={descriptor.label} value={current} />
+        <OptionRowText label={localizeOptionLabel(descriptor.label)} value={localizeOptionValue(current)} />
         <ChevronRightIcon
           aria-hidden="true"
           className="-me-1 size-3.5 shrink-0 text-muted-foreground"
@@ -507,8 +552,8 @@ function OptionSwitchRow(props: {
   return (
     <label className={cn(OPTION_ROW, "has-focus-visible:bg-foreground/[0.09]")}>
       <OptionRowText
-        label={descriptor.label}
-        value={checked ? gt({ context: "option state" })`On` : gt({ context: "option state" })`Off`}
+        label={localizeOptionLabel(descriptor.label)}
+        value={checked ? "开启" : "关闭"}
       />
       <Switch
         size="sm"
@@ -525,7 +570,7 @@ function OptionSwitchRow(props: {
 function NoEffortRow() {
   return (
     <div className="flex h-8 items-center px-2 text-muted-foreground text-sm">
-      <T>No effort levels</T>
+      <span>无思考等级选项</span>
     </div>
   );
 }
@@ -548,12 +593,11 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
       <div className="shrink-0 px-3 pt-2.5">
         <div className="flex h-8.25 -translate-y-px items-center gap-2 border-b border-border/70 pb-1.5 text-sm">
           <span className="text-muted-foreground">
-            {controls?.effort?.descriptor.label ??
-              (controls?.others.length
-                ? gt({ context: "heading for model options" })`Options`
-                : gt({ context: "heading for reasoning effort levels" })`Effort`)}
+            {localizeOptionLabel(
+              controls?.effort?.descriptor.label ?? (controls?.others.length ? "选项" : "思考深度"),
+            )}
           </span>
-          <span className="ms-auto min-w-0 truncate text-muted-foreground text-xs">
+          <span translate="no" className="notranslate ms-auto min-w-0 truncate text-muted-foreground text-xs">
             {picker.modelLabel}
           </span>
         </div>

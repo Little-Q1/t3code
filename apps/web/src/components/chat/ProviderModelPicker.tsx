@@ -292,8 +292,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
 
   const triggerText = props.triggerLabel ?? multipleLabel ?? triggerTitle;
   const triggerTextProps = {
+    translate: "no" as const,
     className: cn(
-      "min-w-0 flex-1 overflow-hidden truncate",
+      "notranslate min-w-0 flex-1 overflow-hidden truncate",
       // Long names such as "Fusion (Claude Opus 5.5 Medium + SWE-2 High)" would push the composer.
       props.isComposerOwned && "max-w-56",
     ),
@@ -392,7 +393,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         }
       >
         <span
-          className={cn("flex min-w-0 flex-1 items-center", size === "xs" ? "gap-1" : "gap-1.5")}
+          translate="no"
+          className={cn(
+            "notranslate flex min-w-0 flex-1 items-center",
+            size === "xs" ? "gap-1" : "gap-1.5",
+          )}
         >
           {selectedEntries && props.triggerLabel === undefined ? (
             <span

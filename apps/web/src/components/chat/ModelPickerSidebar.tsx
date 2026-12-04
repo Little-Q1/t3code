@@ -128,6 +128,8 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
           side={PICKER_TOOLTIP_SIDE}
           sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
           align="center"
+          translate="no"
+          className="notranslate"
         >
           {tooltip}
         </TooltipPopup>

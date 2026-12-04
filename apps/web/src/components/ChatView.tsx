@@ -323,6 +323,8 @@ import {
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
+import { AgentCommandDeck } from "./chat/AgentCommandDeck";
+import { NeuralParticleBackdrop } from "./chat/NeuralParticleBackdrop";
 import {
   buildComposerPromptHistoryEntries,
   type ComposerPromptHistory,
@@ -1731,6 +1733,94 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadLiveTokenUsage,
     activeProviderThread,
   );
+  const threadTelemetryStats = (() => {
+    const toMs = (value: unknown): number | null => {
+      if (typeof value === "number" && Number.isFinite(value)) return value;
+      if (value instanceof Date) return value.getTime();
+      if (typeof value === "string") {
+        const ms = Date.parse(value);
+        return Number.isFinite(ms) ? ms : null;
+      }
+      if (value && typeof value === "object") {
+        const record = value as { epochMillis?: unknown; toDate?: () => Date };
+        if (typeof record.epochMillis === "number" && Number.isFinite(record.epochMillis)) {
+          return record.epochMillis;
+        }
+        if (typeof record.toDate === "function") {
+          const ms = record.toDate().getTime();
+          return Number.isFinite(ms) ? ms : null;
+        }
+      }
+      return null;
+    };
+
+    const turns = serverProjection?.providerTurns ?? [];
+    const runs = serverProjection?.runs ?? [];
+    const messages = serverProjection?.messages ?? [];
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let tokensPerSecond: number | null = null;
+
+    for (const turn of turns) {
+      const usage = turn.tokenUsage;
+      if (!usage) continue;
+      if (typeof usage.inputTokens === "number" && Number.isFinite(usage.inputTokens)) {
+        totalInputTokens += usage.inputTokens;
+      }
+      if (typeof usage.outputTokens === "number" && Number.isFinite(usage.outputTokens)) {
+        totalOutputTokens += usage.outputTokens;
+      }
+    }
+
+    // 1. Prefer exact outputTokens + turn duration
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const turn = turns[i]!;
+      const out =
+        (turn.tokenUsage?.outputTokens ?? 0) + (turn.tokenUsage?.reasoningOutputTokens ?? 0);
+      if (out > 0) {
+        const startMs = toMs(turn.startedAt);
+        const endMs = toMs(turn.completedAt) ?? toMs(turn.tokenUsage?.updatedAt) ?? Date.now();
+        if (startMs !== null && endMs !== null && endMs > startMs) {
+          tokensPerSecond = out / ((endMs - startMs) / 1000);
+          break;
+        }
+      }
+    }
+
+    // 2. Fallback: estimate from latest assistant message text & latest run/turn duration
+    if (tokensPerSecond === null) {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const msgItem = messages[i];
+        if (!msgItem || msgItem.role !== "assistant") continue;
+        const textLen = typeof msgItem.text === "string" ? msgItem.text.length : 0;
+        if (textLen > 0) {
+          const estTokens = Math.max(1, Math.round(textLen * 0.45));
+          const latestRun = runs[runs.length - 1];
+          const startMs =
+            toMs(latestRun?.startedAt) ??
+            toMs(msgItem.createdAt) ??
+            toMs(turns[turns.length - 1]?.startedAt);
+          const endMs =
+            toMs(latestRun?.completedAt) ??
+            toMs(msgItem.updatedAt) ??
+            toMs(turns[turns.length - 1]?.completedAt) ??
+            Date.now();
+          if (startMs !== null && endMs !== null && endMs > startMs) {
+            tokensPerSecond = estTokens / Math.max(0.2, (endMs - startMs) / 1000);
+            if (totalOutputTokens === 0) totalOutputTokens = estTokens;
+            break;
+          }
+        }
+      }
+    }
+
+    return {
+      tokensPerSecond,
+      totalInputTokens,
+      totalOutputTokens,
+      turnCount: Math.max(turns.length, runs.length),
+    };
+  })();
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(
     serverProjection,
     serverThreadShell,
@@ -2174,6 +2264,12 @@ export default function ChatView(props: ChatViewProps) {
     scheduleComposerFocusStable();
   };
   const insertArtifactTemplateStable = useStableCallback(insertArtifactTemplate);
+  const applyAgentPresetStable = useStableCallback((presetPrompt: string) => {
+    const composer = composerRef.current;
+    if (!composer) return;
+    composer.insertTextAtEnd(presetPrompt, { ensureLeadingBoundary: true });
+    scheduleComposerFocusStable();
+  });
   const sendAppMessage = async (text: string) => {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(gt`Messages from apps need a started thread.`);
@@ -3846,6 +3942,7 @@ export default function ChatView(props: ChatViewProps) {
               {...conversationArea}
               className="relative flex min-h-0 flex-1 flex-col bg-background"
             >
+              <NeuralParticleBackdrop />
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
                   pendingApprovals={pendingApprovals}
@@ -3985,7 +4082,7 @@ export default function ChatView(props: ChatViewProps) {
               data-chat-composer-overlay="true"
               className={
                 isDraftHeroState
-                  ? "pointer-events-none absolute inset-0 z-20 flex flex-col before:basis-[max(0px,calc(50%-5rem))] *:shrink-0 [@media(max-height:34rem)]:before:basis-[max(0px,calc(100%-12rem))]"
+                  ? "pointer-events-none absolute inset-0 z-20 flex flex-col before:basis-[max(0px,calc(38%-5.5rem))] *:shrink-0 [@media(max-height:34rem)]:before:basis-[max(0px,calc(100%-12rem))]"
                   : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
               }
             >
@@ -4076,6 +4173,8 @@ export default function ChatView(props: ChatViewProps) {
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
                                 activeThreadRuns={serverProjection?.runs ?? EMPTY_RUNS}
+                                contextWindow={activeContextWindow}
+                                telemetryStats={threadTelemetryStats}
                                 readPromptHistory={readPromptHistory}
                                 forceExpandedOnMobile={
                                   forceExpandedMobileComposer && isDraftHeroState
@@ -4301,11 +4400,24 @@ export default function ChatView(props: ChatViewProps) {
                           </div>
                         </div>
                       </ComposerSurface.Shell>
-                      {isDraftHeroState && composerBannerItems.length > 0 ? (
+                      {isDraftHeroState ? (
                         // Out of flow, like the headline, so a notice never moves the centered composer.
                         // Short windows keep the notice in flow so it can use the space above.
-                        <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
-                          <ComposerBannerStack items={composerBannerItems} detached />
+                        <div className="absolute inset-x-0 top-full flex flex-col gap-3 pt-4 [@media(max-height:34rem)]:static">
+                          {composerBannerItems.length > 0 ? (
+                            <ComposerBannerStack items={composerBannerItems} detached />
+                          ) : null}
+                          <AgentCommandDeck
+                            providers={providerStatuses}
+                            activeInstanceId={
+                              activeProviderStatus?.instanceId ?? activeProviderInstanceId
+                            }
+                            onSelectEngine={(instanceId, modelSlug) => {
+                              onProviderModelSelectStable(instanceId, modelSlug);
+                              scheduleComposerFocusStable();
+                            }}
+                            onApplyPreset={applyAgentPresetStable}
+                          />
                         </div>
                       ) : null}
                     </div>

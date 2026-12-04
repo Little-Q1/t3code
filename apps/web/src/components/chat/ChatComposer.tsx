@@ -237,6 +237,7 @@ import {
 } from "./ComposerAttachmentStrip";
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
+import { GeminiDelegateQuickActions } from "./GeminiDelegateQuickActions";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
@@ -287,6 +288,12 @@ import {
   type ComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import { mergeBuiltinProviderSkills } from "./builtinAgentSkills";
+import {
+  ComposerTelemetryPills,
+  type ThreadTelemetryStats,
+} from "./ComposerTelemetryPills";
 import {
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
@@ -430,6 +437,8 @@ export interface ChatComposerProps {
   activeThreadId: ThreadId | null;
   activeThread: Thread | undefined;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
+  contextWindow?: ContextWindowSnapshot | null;
+  telemetryStats?: ThreadTelemetryStats;
   readPromptHistory: () => ComposerPromptHistory;
   forceExpandedOnMobile: boolean;
   projectSelectionRequired: boolean;
@@ -586,6 +595,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeThreadId,
     activeThread,
     activeThreadRuns,
+    contextWindow = null,
+    telemetryStats = {
+      tokensPerSecond: null,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
+      turnCount: 0,
+    },
     readPromptHistory,
     forceExpandedOnMobile,
     projectSelectionRequired,
@@ -1101,7 +1117,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus
-    ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
+    ? mergeBuiltinProviderSkills(
+        selectedProviderStatus,
+        resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd),
+      )
     : NO_PROVIDER_SKILLS;
   const selectedProviderSlashCommands = selectedProviderStatus
     ? resolveProviderSlashCommandsForCwd(selectedProviderStatus, gitCwd)
@@ -4331,6 +4350,35 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               >
                 {composerAttachButton && !dictationTakesFooter ? (
                   <div className="me-2">{composerAttachButton}</div>
+                ) : null}
+                {selectedProvider === "antigravity" && !dictationTakesFooter ? (
+                  <GeminiDelegateQuickActions
+                    prompt={prompt}
+                    providers={providerStatuses}
+                    disabled={
+                      projectSelectionRequired ||
+                      isChoiceOnlyPendingQuestion ||
+                      activePendingIsResponding
+                    }
+                    onApplyPrefix={(start, end, replacement) =>
+                      applyPromptReplacementStable(start, end, replacement)
+                    }
+                  />
+                ) : null}
+                {!dictationTakesFooter ? (
+                  <div className="ms-1.5 flex shrink-0 items-center">
+                    <ComposerTelemetryPills
+                      contextWindow={contextWindow}
+                      stats={telemetryStats}
+                      skillCount={selectedProviderSkills.length}
+                      onTriggerSkills={() => {
+                        const composer = composerRef.current;
+                        if (!composer) return;
+                        composer.insertTextAtEnd("$", { ensureLeadingBoundary: true });
+                        scheduleComposerFocus();
+                      }}
+                    />
+                  </div>
                 ) : null}
                 <div
                   data-chat-composer-actions="right"

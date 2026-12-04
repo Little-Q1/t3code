@@ -86,6 +86,24 @@ export function resolveProviderInstanceAcpRegistryIconUrl(input: {
   );
 }
 
+function safeBadgeInitials(displayName: string, driverKind: ProviderDriverKind): string {
+  const trimmed = displayName.trim();
+  if (/哈基米/.test(trimmed)) {
+    return /2/.test(trimmed) ? "G2" : "G";
+  }
+  if (/封号大王/.test(trimmed)) return "CL";
+  if (/狗屁通/.test(trimmed)) return "GP";
+  if (/大肥鱼/.test(trimmed)) return "DS";
+  if (driverKind === "antigravity") return "G";
+  if (driverKind === "claudeAgent") return "CL";
+  if (driverKind === "codex") return "GP";
+  // For other CJK names keep a single crisp character so it never wraps inside a 14px pill.
+  if (/[\u4e00-\u9fff]/.test(trimmed)) {
+    return Array.from(trimmed)[0] ?? "";
+  }
+  return providerInstanceInitials(displayName);
+}
+
 export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   driverKind: ProviderDriverKind;
   displayName: string;
@@ -179,8 +197,9 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
       )}
       {isCustomEndpoint ? null : props.showBadge ? (
         <span
+          translate="no"
           className={cn(
-            "pointer-events-none absolute right-0 bottom-0 z-10 flex h-3.5 min-w-3.5 items-center justify-center rounded-full border px-0.5 text-4xs font-semibold leading-none shadow-sm",
+            "notranslate pointer-events-none absolute right-0 bottom-0 z-10 flex h-3.5 min-w-3.5 items-center justify-center whitespace-nowrap rounded-full border px-0.5 text-4xs font-semibold leading-none shadow-sm",
             accentColor
               ? "bg-(--provider-accent) text-(--provider-accent-foreground)"
               : "bg-card text-muted-foreground",
@@ -191,7 +210,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
           style={{ borderColor: indicatorBackground }}
           aria-hidden
         >
-          {badgeContent === "initials" ? providerInstanceInitials(props.displayName) : null}
+          {badgeContent === "initials" ? safeBadgeInitials(props.displayName, props.driverKind) : null}
         </span>
       ) : null}
     </span>

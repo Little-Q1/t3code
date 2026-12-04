@@ -353,29 +353,48 @@ export function DraftHeroHeadline({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col items-center">
-      {hasResolvedProject && !isScratchDraft ? (
-        <DraftHeroProjectHeading projectName={activeProjectTitle ?? gt`Choose a project`}>
-          {projectSelector}
-        </DraftHeroProjectHeading>
-      ) : (
-        <h1 className="w-full text-center font-normal text-2xl text-foreground tracking-tight sm:text-3xl">
-          {isScratchDraft ? (
-            <T>What should we work on?</T>
-          ) : canChooseProject ? (
-            <T>
-              <Var>{projectSelector}</Var> to start
-            </T>
-          ) : (
-            <T>Add a project to start</T>
-          )}
-        </h1>
-      )}
-      {scratchWorkspaceRoot === null ? null : (
-        <p className="mt-2 flex h-6 w-full items-center justify-center text-sm">
-          {isScratchDraft ? projectSelector : orStartWithoutProject}
-        </p>
-      )}
+    <div className="mx-auto flex w-full max-w-5xl flex-col items-center gap-3 pb-1">
+      <div className="flex items-center justify-center gap-2">
+        <span
+          aria-hidden="true"
+          className="flex size-6 shrink-0 items-center justify-center text-[#3b82f6] dark:text-[#60a5fa]"
+        >
+          <svg viewBox="0 0 24 24" className="size-5 fill-current">
+            <path d="M12 2C12.4 7.2 16.8 11.6 22 12C16.8 12.4 12.4 16.8 12 22C11.6 16.8 7.2 12.4 2 12C7.2 11.6 11.6 7.2 12 2Z" />
+          </svg>
+        </span>
+        <span
+          translate="no"
+          className="notranslate text-xs font-medium tracking-wide text-muted-foreground"
+        >
+          LittleQ的智能体
+        </span>
+      </div>
+
+      <h1 className="gemini-hero-gradient-text w-full text-center text-3xl font-medium tracking-tight sm:text-4xl">
+        主人，我们一起做些什么呢？
+      </h1>
+
+      <div className="flex flex-wrap items-center justify-center gap-2 text-sm text-muted-foreground">
+        {hasResolvedProject && !isScratchDraft ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/55 bg-background/70 px-3 py-1 text-xs backdrop-blur-md">
+            <span className="text-muted-foreground">当前工作区:</span>
+            {projectSelector}
+          </span>
+        ) : canChooseProject ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/55 bg-background/70 px-3 py-1 text-xs backdrop-blur-md">
+            {projectSelector}
+          </span>
+        ) : null}
+        {scratchWorkspaceRoot !== null && !isScratchDraft && orStartWithoutProject ? (
+          <span className="text-xs">{orStartWithoutProject}</span>
+        ) : null}
+        {scratchWorkspaceRoot !== null && isScratchDraft ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/55 bg-background/70 px-3 py-1 text-xs backdrop-blur-md">
+            {projectSelector}
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }

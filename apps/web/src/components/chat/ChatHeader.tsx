@@ -72,6 +72,24 @@ function resolveRenameCommit(input: {
   return { action: "commit", title: trimmed };
 }
 
+function formatThreadDisplayTitle(raw: string): string {
+  const trimmed = raw.trim();
+  const singleMatch =
+    /^\$ask-(claude|gpt)(?:\s+\([^)]*\))?(?:\s+(.*))?$/is.exec(trimmed);
+  if (singleMatch) {
+    const rest = singleMatch[2]?.trim();
+    if (rest) return rest;
+    return singleMatch[1]?.toLowerCase() === "claude" ? "调用 封号大王" : "调用 狗屁通";
+  }
+  const dualMatch =
+    /^请(?:在同一轮)?并行?同时调用 \$ask-claude[^：]*：(.*)$/s.exec(trimmed);
+  if (dualMatch) {
+    const rest = dualMatch[1]?.trim();
+    return rest || "双核协同任务";
+  }
+  return raw;
+}
+
 export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
@@ -367,10 +385,12 @@ export const ChatHeader = memo(function ChatHeader({
                   className="group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 />
               }
-              label={activeThreadTitle}
+              label={formatThreadDisplayTitle(activeThreadTitle)}
             >
-              <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
-                <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+              <h2 translate="no" className="notranslate min-w-0" dir={textDirection(activeThreadTitle)}>
+                <WorkspaceBreadcrumbText>
+                  {formatThreadDisplayTitle(activeThreadTitle)}
+                </WorkspaceBreadcrumbText>
               </h2>
               <ChevronDownIcon
                 aria-hidden
@@ -387,9 +407,13 @@ export const ChatHeader = memo(function ChatHeader({
                   dir={textDirection(activeThreadTitle)}
                 />
               }
-              label={activeThreadTitle}
+              label={formatThreadDisplayTitle(activeThreadTitle)}
             >
-              <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+              <WorkspaceBreadcrumbText>
+                <span translate="no" className="notranslate">
+                  {formatThreadDisplayTitle(activeThreadTitle)}
+                </span>
+              </WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
           {renamingTitle === null && activeThreadLinkOrigin ? (

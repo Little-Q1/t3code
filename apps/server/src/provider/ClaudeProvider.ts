@@ -552,7 +552,7 @@ const probeClaudeCapabilities = (
                     }),
                   catch: (cause) =>
                     new ClaudeCapabilitiesProbeSdkError({ operation: "usage", cause }),
-                }).pipe(Effect.timeout(DEFAULT_TIMEOUT_MS), Effect.result)
+                }).pipe(Effect.timeout(15_000), Effect.result)
               : Effect.undefined,
             includeSettings && getSettings
               ? Effect.tryPromise({

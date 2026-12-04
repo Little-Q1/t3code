@@ -176,7 +176,28 @@ export type SidebarProviderEntry = Pick<
 function compactSidebarTimeLabel(timestamp: string, nowMs: number, resolve: MessageResolver) {
   const parts = formatRelativeTime(timestamp, nowMs, resolve);
   if (parts === null) return "";
-  return parts.suffix === null ? resolve(msg({ context: "relative time" })`now`) : parts.value;
+  if (parts.suffix === null) return "刚刚";
+  const raw = parts.value.trim();
+  const match = /^(\d+)\s*([smhdwy])$/i.exec(raw);
+  if (match) {
+    const num = match[1];
+    const unit = match[2]!.toLowerCase();
+    switch (unit) {
+      case "s":
+        return `${num}秒`;
+      case "m":
+        return `${num}分钟`;
+      case "h":
+        return `${num}小时`;
+      case "d":
+        return `${num}天`;
+      case "w":
+        return `${num}周`;
+      case "y":
+        return `${num}年`;
+    }
+  }
+  return raw;
 }
 
 function PendingSyncLabel() {
@@ -1226,8 +1247,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   ) : (
     <span
       ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
+      translate="no"
       className={cn(
-        "min-w-0 text-start text-sm transition-opacity motion-reduce:transition-none",
+        "notranslate min-w-0 text-start text-sm transition-opacity motion-reduce:transition-none",
         sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, titleStretches),
         shouldRecede ? "font-normal" : "font-medium",
         isRegeneratingTitle
@@ -1719,9 +1741,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   })}rem`;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
 
-  if (variant !== "card") {
-    const multiline = variant === "folder-multiline";
-    const inFolder = variant === "folder" || multiline;
+  // Render all thread rows as clean single-line Gemini/Codex style entries.
+  const useSlimSingleLine = true;
+  if (useSlimSingleLine) {
+    const multiline = false;
+    const inFolder = variant === "folder" || variant === "folder-multiline";
     return (
       <li
         data-thread-item={threadKey}

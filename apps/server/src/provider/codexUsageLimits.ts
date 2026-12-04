@@ -1,3 +1,8 @@
+/* @effect-diagnostics nodeBuiltinImport:off globalFetch:off */
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 import type {
   ProviderUsageLimitsUpdate,
   ServerProviderResetCredits,
@@ -248,4 +253,147 @@ export function codexMessageResetAt(
   // Codex drops the seconds, so the next minute is the first one past the reset.
   const resetAt = DateTime.add(reset.value, { minutes: 1 });
   return DateTime.isGreaterThan(resetAt, failedAt) ? DateTime.formatIso(resetAt) : null;
+}
+
+function expandTildePath(rawPath: string): string {
+  if (rawPath === "~") return homedir();
+  if (rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
+    return join(homedir(), rawPath.slice(2));
+  }
+  return rawPath;
+}
+
+function resolveCodexHomeDir(
+  homePath: string | undefined,
+  environment: NodeJS.ProcessEnv | undefined,
+): string {
+  return homePath?.trim()
+    ? expandTildePath(homePath.trim())
+    : environment?.CODEX_HOME?.trim()
+      ? expandTildePath(environment.CODEX_HOME.trim())
+      : join(homedir(), ".codex");
+}
+
+async function readCodexRelayApiKey(
+  homePath: string | undefined,
+  environment: NodeJS.ProcessEnv | undefined,
+): Promise<string | undefined> {
+  const resolvedHome = resolveCodexHomeDir(homePath, environment);
+  try {
+    const raw = await readFile(join(resolvedHome, "auth.json"), "utf8");
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const key = typeof parsed.OPENAI_API_KEY === "string" ? parsed.OPENAI_API_KEY.trim() : "";
+    if (key.length > 0) return key;
+  } catch {
+    // Fall through to environment variable lookup.
+  }
+  const envKey = environment?.OPENAI_API_KEY?.trim();
+  return envKey && envKey.length > 0 ? envKey : undefined;
+}
+
+/** Reads a custom non-OpenAI `base_url` origin from `<codexHome>/config.toml` if configured. */
+export async function readCodexRelayEndpointFromConfig(
+  homePath: string | undefined,
+  environment: NodeJS.ProcessEnv | undefined,
+): Promise<string | undefined> {
+  const resolvedHome = resolveCodexHomeDir(homePath, environment);
+  try {
+    const raw = await readFile(join(resolvedHome, "config.toml"), "utf8");
+    const match = /^\s*base_url\s*=\s*"([^"]+)"/m.exec(raw);
+    if (!match?.[1]) return undefined;
+    const url = URL.parse(match[1].trim());
+    if (!url || !/^https?:$/.test(url.protocol)) return undefined;
+    if (url.hostname === "api.openai.com" || url.hostname === "chatgpt.com") return undefined;
+    return url.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function formatUsdAmount(value: number): string {
+  return value.toFixed(2);
+}
+
+/**
+ * Queries OpenAI-compatible relay balance endpoints (`GET <origin>/v1/usage`) for custom Codex relays
+ * such as `aihub.top` when Codex is configured with an API key and custom base URL.
+ */
+export async function probeCodexRelayUsageLimits(input: {
+  readonly endpoint: string | undefined;
+  readonly homePath: string | undefined;
+  readonly environment: NodeJS.ProcessEnv | undefined;
+  readonly checkedAt: string;
+}): Promise<ServerProviderUsageLimits | undefined> {
+  const endpoint =
+    input.endpoint?.trim() || (await readCodexRelayEndpointFromConfig(input.homePath, input.environment));
+  if (!endpoint) return undefined;
+  const apiKey = await readCodexRelayApiKey(input.homePath, input.environment);
+  if (!apiKey) return undefined;
+
+  try {
+    const url = new URL("/v1/usage", endpoint).toString();
+    const response = await fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) return undefined;
+    const payload = (await response.json()) as Record<string, unknown>;
+    const rawBalance =
+      typeof payload.balance === "number"
+        ? payload.balance
+        : typeof payload.remaining === "number"
+          ? payload.remaining
+          : undefined;
+    if (rawBalance === undefined || !Number.isFinite(rawBalance)) return undefined;
+
+    const usageObj =
+      payload.usage && typeof payload.usage === "object"
+        ? (payload.usage as Record<string, unknown>)
+        : undefined;
+    const todayObj =
+      usageObj?.today && typeof usageObj.today === "object"
+        ? (usageObj.today as Record<string, unknown>)
+        : undefined;
+    const totalObj =
+      usageObj?.total && typeof usageObj.total === "object"
+        ? (usageObj.total as Record<string, unknown>)
+        : undefined;
+
+    const todayCost =
+      typeof todayObj?.actual_cost === "number" && Number.isFinite(todayObj.actual_cost)
+        ? todayObj.actual_cost
+        : typeof todayObj?.cost === "number" && Number.isFinite(todayObj.cost)
+          ? todayObj.cost
+          : undefined;
+    const totalCost =
+      typeof totalObj?.actual_cost === "number" && Number.isFinite(totalObj.actual_cost)
+        ? totalObj.actual_cost
+        : undefined;
+
+    const parts = [`Balance $${formatUsdAmount(rawBalance)}`];
+    if (todayCost !== undefined) {
+      parts.push(`Today $${formatUsdAmount(todayCost)}`);
+    }
+    if (totalCost !== undefined) {
+      parts.push(`Total $${formatUsdAmount(totalCost)}`);
+    }
+
+    return makeUsageLimits({
+      checkedAt: input.checkedAt,
+      windows: [
+        {
+          id: "relay-balance",
+          kind: "other",
+          label: parts.join(" · "),
+          usedPercent: rawBalance <= 0 ? 100 : 0,
+        },
+      ],
+    });
+  } catch {
+    return undefined;
+  }
 }

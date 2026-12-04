@@ -773,7 +773,8 @@ function HandoffEndpoint(props: {
             indicatorBackground="var(--background)"
           />
           <span
-            className={cn("truncate font-medium", labelColor.className)}
+            translate="no"
+            className={cn("notranslate truncate font-medium", labelColor.className)}
             style={labelColor.style}
           >
             {label}

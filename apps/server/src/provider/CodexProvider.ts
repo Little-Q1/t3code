@@ -58,6 +58,8 @@ import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageL
 import {
   codexRateLimitsFailureMessage,
   codexRateLimitsToLimits,
+  probeCodexRelayUsageLimits,
+  readCodexRelayEndpointFromConfig,
   type CodexRateLimitSnapshot,
   type CodexResetCreditsSummary,
 } from "./codexUsageLimits.ts";
@@ -978,6 +980,28 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   if (!input.codexSettings.enabled) return undefined;
   const resolvedEnvironment = providerProbeEnvironment(input.environment ?? process.env);
+  const directRelayEndpoint = yield* Effect.promise(() =>
+    readCodexRelayEndpointFromConfig(input.codexSettings.homePath, resolvedEnvironment),
+  );
+  if (directRelayEndpoint) {
+    const relayLimits = yield* Effect.promise(() =>
+      probeCodexRelayUsageLimits({
+        endpoint: directRelayEndpoint,
+        homePath: input.codexSettings.homePath,
+        environment: resolvedEnvironment,
+        checkedAt,
+      }),
+    );
+    return {
+      usageLimits:
+        relayLimits ??
+        makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "probeFailed",
+          message: "Could not refresh custom relay balance.",
+        }),
+    };
+  }
   const probeTimeoutMs = resolveProviderProbeTimeoutMs(
     "codex",
     CODEX_AUTH_PROBE_TIMEOUT_MS,
@@ -1021,8 +1045,22 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
           };
         }
         if (!codexRoutesSpendNativeQuota(accountResponse, configResponse.config)) {
+          const customEndpoint = codexCustomEndpoint(configResponse.config);
+          const relayLimits = yield* Effect.promise(() =>
+            probeCodexRelayUsageLimits({
+              endpoint: customEndpoint,
+              homePath: input.codexSettings.homePath,
+              environment: resolvedEnvironment,
+              checkedAt,
+            }),
+          );
           return {
-            usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" }),
+            usageLimits:
+              relayLimits ??
+              makeUnavailableUsageLimits({
+                checkedAt,
+                reason: customEndpoint ? "probeFailed" : "unsupported",
+              }),
             ...(baseAuth ? { auth: baseAuth } : {}),
           };
         }
@@ -1274,18 +1312,31 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   }
 
   const snapshot = probeResult.success.value;
+  const resolvedCodexHome = codexSettings.homePath
+    ? expandHomePath(codexSettings.homePath, yield* HostProcess.HomeDirectory)
+    : undefined;
   const accountStatus = managedAuth
     ? { status: "ready" as const, auth: managedAuth, message: undefined }
-    : accountProbeStatus(
-        snapshot,
-        codexSettings.homePath
-          ? expandHomePath(codexSettings.homePath, yield* HostProcess.HomeDirectory)
-          : undefined,
-      );
+    : accountProbeStatus(snapshot, resolvedCodexHome);
+  const relayUsageLimits =
+    !snapshot.nativeUsage && !accountStatus.message && snapshot.endpoint
+      ? yield* Effect.promise(() =>
+          probeCodexRelayUsageLimits({
+            endpoint: snapshot.endpoint,
+            homePath: resolvedCodexHome,
+            environment: resolvedEnvironment,
+            checkedAt,
+          }),
+        )
+      : undefined;
   // Sign-in guidance still applies when Codex itself says it needs an OpenAI login.
   const usageLimits =
     !snapshot.nativeUsage && !accountStatus.message
-      ? makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" })
+      ? (relayUsageLimits ??
+        makeUnavailableUsageLimits({
+          checkedAt,
+          reason: snapshot.endpoint ? "probeFailed" : "unsupported",
+        }))
       : snapshot.rateLimits === undefined || "failure" in snapshot.rateLimits
         ? makeUnavailableUsageLimits({
             checkedAt,

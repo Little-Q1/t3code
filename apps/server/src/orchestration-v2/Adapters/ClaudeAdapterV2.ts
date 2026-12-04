@@ -2784,6 +2784,7 @@ export function makeClaudeQueryOptions(input: {
       type: "preset" as const,
       preset: "claude_code" as const,
       append: [
+        "重要称呼规范：在所有对话与回复中，始终称呼用户为“主人”。",
         buildRuntimeInstructions({
           harness: "Claude Code",
           agentFeedback,

@@ -416,9 +416,11 @@ const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelec
               {index > 0 ? <MenuDivider /> : null}
               <MenuGroup>
                 <div className="px-2 pt-1.5 pb-1 font-medium text-muted-foreground text-xs">
-                  {descriptor.label}
+                  {localizeTraitLabel(descriptor.label)}
                 </div>
-                <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">{value}</div>
+                <div translate="no" className="notranslate px-2 pb-1.5 text-muted-foreground/80 text-xs">
+                  {localizeTraitValue(value)}
+                </div>
               </MenuGroup>
             </div>
           );
@@ -434,7 +436,7 @@ const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelec
           {index > 0 ? <MenuDivider /> : null}
           <MenuGroup>
             <div className="px-2 pt-1.5 pb-1 font-medium text-muted-foreground text-xs">
-              {descriptor.label}
+              {localizeTraitLabel(descriptor.label)}
             </div>
             {ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id ? (
               <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
@@ -455,7 +457,9 @@ const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelec
                 >
                   <span className="flex w-full min-w-0 flex-col">
                     <span className="flex min-w-0 items-center gap-1">
-                      <span className="min-w-0 truncate">{option.label}</span>
+                      <span translate="no" className="notranslate min-w-0 truncate">
+                        {localizeTraitValue(option.label)}
+                      </span>
                       {option.isDefault ? <DefaultBadge /> : null}
                     </span>
                     {option.description ? (
@@ -475,7 +479,7 @@ const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelec
           {index > 0 || selectDescriptors.length > 0 ? <MenuDivider /> : null}
           <MenuGroup>
             <div className="px-2 py-1.5 font-medium text-muted-foreground text-xs">
-              {descriptor.label}
+              {localizeTraitLabel(descriptor.label)}
             </div>
             <MenuRadioGroup
               value={descriptor.currentValue === true ? "on" : "off"}
@@ -502,6 +506,59 @@ const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelec
   );
 });
 
+function localizeTraitLabel(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  if (
+    key === "reasoning effort" ||
+    key === "thinking effort" ||
+    key === "thinking level" ||
+    key === "effort"
+  ) {
+    return "思考深度";
+  }
+  if (key === "thinking" || key === "extended thinking") return "深度思考";
+  if (key === "mode" || key === "session mode") return "会话模式";
+  if (key === "context window") return "上下文窗口";
+  if (key === "speed") return "响应速度";
+  return raw;
+}
+
+function localizeTraitValue(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  switch (key) {
+    case "off":
+    case "none":
+      return "关闭";
+    case "minimal":
+      return "极简";
+    case "low":
+      return "低";
+    case "medium":
+      return "中等";
+    case "high":
+      return "高";
+    case "xhigh":
+      return "极高";
+    case "max":
+      return "最高";
+    case "on":
+      return "开启";
+    default:
+      return raw;
+  }
+}
+
+function localizeTraitTriggerLabel(raw: string): string {
+  return raw
+    .replace(/\b(?:Reasoning effort|Thinking effort|Thinking level|Effort)\b/gi, "思考深度")
+    .replace(/\b(?:Extended thinking|Thinking)\b/gi, "深度思考")
+    .replace(/\b(?:Session mode|Mode)\b/gi, "会话模式")
+    .replace(/\bContext window\b/gi, "上下文窗口")
+    .replace(/:\s*(off|none|minimal|low|medium|high|xhigh|max|on)\b/gi, (_m, val: string) => {
+      return `: ${localizeTraitValue(val)}`;
+    });
+}
+
 export const TraitsPicker = memo(function TraitsPicker({
   size = "sm",
   hidden = false,
@@ -518,7 +575,7 @@ export const TraitsPicker = memo(function TraitsPicker({
   if (!traits.hasAnyControls) {
     return null;
   }
-  const { label: triggerLabel } = buildTraitsTriggerDisplay(
+  const { label: rawTriggerLabel } = buildTraitsTriggerDisplay(
     {
       descriptors: traits.descriptors,
       primarySelectDescriptorId: traits.primarySelectDescriptor?.id ?? null,
@@ -531,6 +588,7 @@ export const TraitsPicker = memo(function TraitsPicker({
     },
     resolve,
   );
+  const triggerLabel = localizeTraitTriggerLabel(rawTriggerLabel);
   const isCodexStyle = props.provider === "codex";
 
   return (
@@ -565,14 +623,16 @@ export const TraitsPicker = memo(function TraitsPicker({
             className={cn("flex min-w-0 w-full items-center", size === "xs" ? "gap-1" : "gap-1.5")}
           >
             <ComposerControlIcon icon={GaugeIcon} size={size} />
-            <span data-composer-control-label className="min-w-0 truncate">
+            <span translate="no" data-composer-control-label className="notranslate min-w-0 truncate">
               {triggerLabel}
             </span>
           </span>
         ) : (
           <>
             <ComposerControlIcon icon={GaugeIcon} size={size} />
-            <span data-composer-control-label>{triggerLabel}</span>
+            <span translate="no" data-composer-control-label className="notranslate">
+              {triggerLabel}
+            </span>
           </>
         )}
       </SharedTooltipTrigger>
