@@ -49,6 +49,34 @@ function sanitizeId(raw: unknown, fallback: string): string {
   return cleaned.length >= 3 ? cleaned : fallback;
 }
 
+function resolveProxyUser(request: HttpServerRequest.HttpServerRequest): string | null {
+  const raw = request.headers["x-remote-user"];
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9._-]+/g, "").slice(0, 40);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function resolveEffectiveSpaceId(
+  request: HttpServerRequest.HttpServerRequest,
+  requestedSpaceId: unknown,
+): { readonly spaceId: string; readonly username: string | null; readonly isAdmin: boolean } {
+  const username = resolveProxyUser(request);
+  const adminUser = (process.env.T3CODE_ADMIN_USER || "littleq").trim().toLowerCase();
+  if (username) {
+    const safeUser = username.replace(/[^a-zA-Z0-9_-]+/g, "_");
+    return {
+      spaceId: `user_${safeUser}`,
+      username,
+      isAdmin: username.toLowerCase() === adminUser,
+    };
+  }
+  return {
+    spaceId: sanitizeId(requestedSpaceId, "default-space"),
+    username: null,
+    isAdmin: false,
+  };
+}
+
 function sanitizeFolderSlug(raw: unknown): string {
   const str = typeof raw === "string" ? raw.trim() : "";
   if (!str) return "workspace";
@@ -258,6 +286,30 @@ function readWorkspaceFiles(
   return out;
 }
 
+const meRoute = HttpRouter.add(
+  "GET",
+  "/api/local-workspace/me",
+  catchAuthErrors(
+    Effect.gen(function* () {
+      yield* authenticateOperate();
+      const config = yield* ServerConfig.ServerConfig;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const url = requestUrl(request);
+      const querySpaceId = Option.isSome(url) ? url.value.searchParams.get("spaceId") : null;
+      const identity = resolveEffectiveSpaceId(request, querySpaceId);
+      const store = readOwnershipStore(config.baseDir);
+      const threadIds = store.spaces[identity.spaceId] ?? [];
+      return yield* HttpServerResponse.json({
+        ok: true,
+        username: identity.username,
+        spaceId: identity.spaceId,
+        isAdmin: identity.isAdmin,
+        threadIds,
+      });
+    }),
+  ),
+);
+
 const ensureSpaceRoute = HttpRouter.add(
   "POST",
   "/api/local-workspace/ensure-space",
@@ -270,7 +322,7 @@ const ensureSpaceRoute = HttpRouter.add(
         readonly spaceId?: string;
         readonly folderName?: string;
       };
-      const safeSpace = sanitizeId(body?.spaceId, "default-space");
+      const { spaceId: safeSpace } = resolveEffectiveSpaceId(request, body?.spaceId);
       const workspaceRoot = resolveSafeWorkspaceDir(config.baseDir, safeSpace, body?.folderName);
       fs.mkdirSync(workspaceRoot, { recursive: true });
       return yield* HttpServerResponse.json({
@@ -300,7 +352,7 @@ const syncUpRoute = HttpRouter.add(
         readonly deletePaths?: ReadonlyArray<string>;
       };
 
-      const safeSpace = sanitizeId(body?.spaceId, "default-space");
+      const { spaceId: safeSpace } = resolveEffectiveSpaceId(request, body?.spaceId);
       const workspaceRoot = resolveSafeWorkspaceDir(config.baseDir, safeSpace, body?.folderName);
       fs.mkdirSync(workspaceRoot, { recursive: true });
 
@@ -351,7 +403,7 @@ const manifestRoute = HttpRouter.add(
       if (Option.isNone(url)) {
         return HttpServerResponse.text("Bad Request", { status: 400 });
       }
-      const spaceId = sanitizeId(url.value.searchParams.get("spaceId"), "default-space");
+      const { spaceId } = resolveEffectiveSpaceId(request, url.value.searchParams.get("spaceId"));
       const folderName = url.value.searchParams.get("folderName") ?? "workspace";
       const workspaceRoot = resolveSafeWorkspaceDir(config.baseDir, spaceId, folderName);
       const files = scanWorkspaceManifest(workspaceRoot);
@@ -378,7 +430,7 @@ const pullFilesRoute = HttpRouter.add(
         readonly folderName?: string;
         readonly paths?: ReadonlyArray<string>;
       };
-      const safeSpace = sanitizeId(body?.spaceId, "default-space");
+      const { spaceId: safeSpace } = resolveEffectiveSpaceId(request, body?.spaceId);
       const workspaceRoot = resolveSafeWorkspaceDir(config.baseDir, safeSpace, body?.folderName);
       const paths = Array.isArray(body?.paths) ? body.paths.slice(0, MAX_FILES_PER_REQUEST) : [];
       const out = readWorkspaceFiles(workspaceRoot, paths);
@@ -405,7 +457,7 @@ const getSpaceThreadsRoute = HttpRouter.add(
       if (Option.isNone(url)) {
         return HttpServerResponse.text("Bad Request", { status: 400 });
       }
-      const spaceId = sanitizeId(url.value.searchParams.get("spaceId"), "default-space");
+      const { spaceId } = resolveEffectiveSpaceId(request, url.value.searchParams.get("spaceId"));
       const store = readOwnershipStore(config.baseDir);
       const threadIds = store.spaces[spaceId] ?? [];
       return yield* HttpServerResponse.json({ ok: true, spaceId, threadIds });
@@ -425,7 +477,7 @@ const registerSpaceThreadsRoute = HttpRouter.add(
         readonly spaceId?: string;
         readonly threadIds?: ReadonlyArray<string>;
       };
-      const spaceId = sanitizeId(body?.spaceId, "default-space");
+      const { spaceId } = resolveEffectiveSpaceId(request, body?.spaceId);
       const incoming = Array.isArray(body?.threadIds)
         ? body.threadIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
         : [];
@@ -439,6 +491,7 @@ const registerSpaceThreadsRoute = HttpRouter.add(
 );
 
 export const layer = Layer.mergeAll(
+  meRoute,
   ensureSpaceRoute,
   syncUpRoute,
   manifestRoute,

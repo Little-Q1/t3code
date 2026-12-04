@@ -5,6 +5,8 @@ const ADMIN_PASSCODE = "littleq";
 
 export interface PrivateSpaceState {
   readonly spaceId: string;
+  readonly accountUsername: string | null;
+  readonly isServerAdmin: boolean;
   readonly isolateMode: boolean;
   readonly adminUnlocked: boolean;
   readonly ownedThreadIds: ReadonlyArray<string>;
@@ -32,6 +34,8 @@ function loadInitialState(): PrivateSpaceState {
   if (typeof window === "undefined") {
     return {
       spaceId: "sp_ssr_default",
+      accountUsername: null,
+      isServerAdmin: false,
       isolateMode: defaultIsolate,
       adminUnlocked: false,
       ownedThreadIds: [],
@@ -51,13 +55,22 @@ function loadInitialState(): PrivateSpaceState {
       const isolateMode =
         typeof parsed.isolateMode === "boolean" ? parsed.isolateMode : defaultIsolate;
       const adminUnlocked = parsed.adminUnlocked === true;
-      return { spaceId, isolateMode, adminUnlocked, ownedThreadIds };
+      return {
+        spaceId,
+        accountUsername: typeof parsed.accountUsername === "string" ? parsed.accountUsername : null,
+        isServerAdmin: parsed.isServerAdmin === true,
+        isolateMode,
+        adminUnlocked,
+        ownedThreadIds,
+      };
     }
   } catch {
     // ignore corrupted storage
   }
   const initial: PrivateSpaceState = {
     spaceId: generateSpaceId(),
+    accountUsername: null,
+    isServerAdmin: false,
     isolateMode: defaultIsolate,
     adminUnlocked: false,
     ownedThreadIds: [],
@@ -77,7 +90,7 @@ function saveState(state: PrivateSpaceState): void {
 
 let currentState: PrivateSpaceState = loadInitialState();
 const listeners = new Set<() => void>();
-let remoteSyncedForSpace: string | null = null;
+let meSyncStarted = false;
 
 function emit(next: PrivateSpaceState): void {
   currentState = next;
@@ -111,7 +124,6 @@ export function claimPrivateThread(threadId: string | null | undefined): void {
   const nextOwned = [...currentState.ownedThreadIds, threadId];
   emit({ ...currentState, ownedThreadIds: nextOwned });
 
-  // Best-effort sync to server so user can restore history across devices using Space ID
   if (typeof fetch !== "undefined") {
     void fetch("/api/local-workspace/space-threads", {
       method: "POST",
@@ -129,25 +141,51 @@ export async function syncPrivateSpaceFromServer(spaceId = currentState.spaceId)
   if (typeof fetch === "undefined") return;
   try {
     const res = await fetch(
-      `/api/local-workspace/space-threads?spaceId=${encodeURIComponent(spaceId)}`,
-      { credentials: "include" },
+      `/api/local-workspace/me?spaceId=${encodeURIComponent(spaceId)}`,
+      { credentials: "include", cache: "no-store" },
     );
     if (!res.ok) return;
-    const data = (await res.json()) as { ok?: boolean; threadIds?: string[] };
-    if (!data?.ok || !Array.isArray(data.threadIds)) return;
-    const merged = Array.from(new Set([...currentState.ownedThreadIds, ...data.threadIds]));
-    if (merged.length !== currentState.ownedThreadIds.length) {
-      emit({ ...currentState, ownedThreadIds: merged });
-    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      username?: string | null;
+      spaceId?: string;
+      isAdmin?: boolean;
+      threadIds?: string[];
+    };
+    if (!data?.ok) return;
+
+    const serverThreads = Array.isArray(data.threadIds) ? data.threadIds : [];
+    const serverUsername = typeof data.username === "string" && data.username ? data.username : null;
+    const serverSpaceId = typeof data.spaceId === "string" && data.spaceId ? data.spaceId : currentState.spaceId;
+    const isServerAdmin = data.isAdmin === true;
+
+    // When authenticated via server account gate, server thread ownership is authoritative
+    // so logging in on any device/browser immediately shows that user's own history only.
+    const nextOwned = serverUsername
+      ? Array.from(new Set(serverThreads))
+      : Array.from(new Set([...currentState.ownedThreadIds, ...serverThreads]));
+
+    // Non-admin account users are always isolated to their own server history
+    const nextIsolateMode = serverUsername && !isServerAdmin ? true : currentState.isolateMode;
+
+    emit({
+      ...currentState,
+      spaceId: serverSpaceId,
+      accountUsername: serverUsername,
+      isServerAdmin,
+      adminUnlocked: isServerAdmin ? true : currentState.adminUnlocked,
+      isolateMode: nextIsolateMode,
+      ownedThreadIds: nextOwned,
+    });
   } catch {
     // ignore offline/unauthenticated
   }
 }
 
 export async function switchPrivateSpaceId(nextSpaceIdRaw: string): Promise<boolean> {
+  if (currentState.accountUsername) return false;
   const cleaned = nextSpaceIdRaw.trim().replace(/[^a-zA-Z0-9_-]+/g, "");
   if (cleaned.length < 4 || cleaned.length > 48) return false;
-  remoteSyncedForSpace = null;
   emit({
     ...currentState,
     spaceId: cleaned,
@@ -158,10 +196,14 @@ export async function switchPrivateSpaceId(nextSpaceIdRaw: string): Promise<bool
 }
 
 export function setIsolateMode(isolateMode: boolean): void {
+  if (currentState.accountUsername && !currentState.isServerAdmin && !isolateMode) {
+    return;
+  }
   emit({ ...currentState, isolateMode });
 }
 
 export function verifyAndToggleGlobalView(passcode: string): boolean {
+  if (currentState.accountUsername && !currentState.isServerAdmin) return false;
   if (passcode.trim() !== ADMIN_PASSCODE) return false;
   emit({
     ...currentState,
@@ -181,9 +223,14 @@ function subscribe(listener: () => void): () => void {
 export function usePrivateSpace(): PrivateSpaceState {
   const state = useSyncExternalStore(subscribe, getPrivateSpaceState, getPrivateSpaceState);
   useEffect(() => {
-    if (remoteSyncedForSpace === state.spaceId) return;
-    remoteSyncedForSpace = state.spaceId;
+    if (meSyncStarted) return;
+    meSyncStarted = true;
     void syncPrivateSpaceFromServer(state.spaceId);
+    // Retry once shortly after initial auto-auth cookie settles on first visit
+    const timer = window.setTimeout(() => {
+      void syncPrivateSpaceFromServer(getPrivateSpaceId());
+    }, 1500);
+    return () => window.clearTimeout(timer);
   }, [state.spaceId]);
   return state;
 }

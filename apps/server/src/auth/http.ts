@@ -1,4 +1,6 @@
 import {
+  AuthAdministrativeClientScopes,
+  authScopeResponse,
   authScopeRequiredResponse,
   AuthAccessTokenType,
   AuthAccessWriteScope,
@@ -41,6 +43,11 @@ import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/trac
 import { deriveAuthClientMetadata } from "./utils.ts";
 import { checkRequestDpopProof } from "./dpop.ts";
 import { requestUrl } from "../requestUrl.ts";
+
+function isAutoAuthBehindProxyEnabled(): boolean {
+  const val = process.env.T3CODE_AUTO_AUTH_BEHIND_PROXY;
+  return val === "1" || val === "true";
+}
 
 const CREDENTIAL_RESPONSE_HEADERS = {
   "cache-control": "no-store",
@@ -298,6 +305,38 @@ export const layer = HttpApiBuilder.group(
             yield* annotateEnvironmentRequest(args.endpoint.name);
             const request = yield* HttpServerRequest.HttpServerRequest;
             const result = yield* serverAuth.getSessionState(request);
+            if (!result.authenticated && isAutoAuthBehindProxyEnabled()) {
+              const rawRemoteUser = request.headers["x-remote-user"];
+              const remoteUser =
+                typeof rawRemoteUser === "string" ? rawRemoteUser.trim().slice(0, 48) : "";
+              const issued = yield* sessions
+                .issue({
+                  method: "browser-session-cookie",
+                  subject: remoteUser ? `proxy-user:${remoteUser}` : "proxy-auto-session",
+                  scopes: AuthAdministrativeClientScopes,
+                  client: deriveAuthClientMetadata({ request }),
+                })
+                .pipe(
+                  Effect.catch((error) =>
+                    failEnvironmentInternal("browser_session_issuance_failed", error),
+                  ),
+                );
+              yield* appendSessionCookie(
+                request,
+                sessions.cookieName,
+                issued.token,
+                issued.expiresAt,
+              );
+              yield* appendCredentialResponseHeaders;
+              return {
+                authenticated: true,
+                auth: result.auth,
+                ...authScopeResponse(issued.scopes),
+                sessionMethod: issued.method,
+                sessionId: issued.sessionId,
+                expiresAt: DateTime.toUtc(issued.expiresAt),
+              };
+            }
             const credential = EnvironmentAuth.selectRequestCredential(
               request,
               sessions.cookieName,
