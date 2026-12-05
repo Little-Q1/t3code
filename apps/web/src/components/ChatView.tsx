@@ -1754,9 +1754,30 @@ export default function ChatView(props: ChatViewProps) {
       return null;
     };
 
+    const estimateTokensFromText = (text: string): number => {
+      if (!text) return 0;
+      let cjkCount = 0;
+      let otherCount = 0;
+      for (let idx = 0; idx < text.length; idx += 1) {
+        const code = text.charCodeAt(idx);
+        if (
+          (code >= 0x4e00 && code <= 0x9fff) ||
+          (code >= 0x3000 && code <= 0x303f) ||
+          (code >= 0xff00 && code <= 0xffef)
+        ) {
+          cjkCount += 1;
+        } else if (code > 0x20) {
+          otherCount += 1;
+        }
+      }
+      const est = Math.round(cjkCount * 0.72 + otherCount * 0.28);
+      return est > 0 ? est : 1;
+    };
+
     const turns = serverProjection?.providerTurns ?? [];
     const runs = serverProjection?.runs ?? [];
     const messages = serverProjection?.messages ?? [];
+    const visibleItems = serverVisibleTurnItems ?? [];
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
     let tokensPerSecond: number | null = null;
@@ -1770,31 +1791,108 @@ export default function ChatView(props: ChatViewProps) {
       if (typeof usage.outputTokens === "number" && Number.isFinite(usage.outputTokens)) {
         totalOutputTokens += usage.outputTokens;
       }
+      if (
+        typeof usage.reasoningOutputTokens === "number" &&
+        Number.isFinite(usage.reasoningOutputTokens)
+      ) {
+        totalOutputTokens += usage.reasoningOutputTokens;
+      }
     }
 
-    // 1. Prefer exact outputTokens + turn duration
+    const runsById = new Map(runs.map((run) => [run.id, run] as const));
+    const turnsById = new Map(turns.map((turn) => [turn.id, turn] as const));
+
+    // 1. Prefer exact provider-reported outputTokens + turn/run duration (pure server timestamps)
     for (let i = turns.length - 1; i >= 0; i -= 1) {
       const turn = turns[i]!;
       const out =
         (turn.tokenUsage?.outputTokens ?? 0) + (turn.tokenUsage?.reasoningOutputTokens ?? 0);
       if (out > 0) {
         const startMs = toMs(turn.startedAt);
-        const endMs = toMs(turn.completedAt) ?? toMs(turn.tokenUsage?.updatedAt) ?? Date.now();
+        const endMs =
+          turn.status === "running"
+            ? (toMs(turn.tokenUsage?.updatedAt) ?? toMs(turn.completedAt))
+            : (toMs(turn.completedAt) ?? toMs(turn.tokenUsage?.updatedAt));
         if (startMs !== null && endMs !== null && endMs > startMs) {
-          tokensPerSecond = out / ((endMs - startMs) / 1000);
+          tokensPerSecond = out / Math.max(0.25, (endMs - startMs) / 1000);
           break;
         }
       }
     }
 
-    // 2. Fallback: estimate from latest assistant message text & latest run/turn duration
+    // 2. Live / completed fallback from Orchestration V2 visible turnItems (assistant_message + reasoning)
+    type TextTurnItem = Extract<
+      (typeof visibleItems)[number]["item"],
+      { readonly type: "assistant_message" | "reasoning" }
+    >;
+    const assistantTextItems: TextTurnItem[] = [];
+    for (const row of visibleItems) {
+      if (
+        (row.item.type === "assistant_message" || row.item.type === "reasoning") &&
+        typeof row.item.text === "string" &&
+        row.item.text.length > 0
+      ) {
+        assistantTextItems.push(row.item);
+      }
+    }
+
+    if (tokensPerSecond === null && assistantTextItems.length > 0) {
+      const latestItem = assistantTextItems[assistantTextItems.length - 1]!;
+      const targetRunId = latestItem.runId;
+      const targetTurnId = latestItem.providerTurnId;
+      const groupItems =
+        targetRunId !== null
+          ? assistantTextItems.filter((item) => item.runId === targetRunId)
+          : targetTurnId !== null
+            ? assistantTextItems.filter((item) => item.providerTurnId === targetTurnId)
+            : [latestItem];
+
+      let groupEstTokens = 0;
+      let earliestItemStartMs: number | null = null;
+      let latestItemEndMs: number | null = null;
+      let anyStreaming = false;
+      for (const item of groupItems) {
+        groupEstTokens += estimateTokensFromText(item.text);
+        if (item.streaming) anyStreaming = true;
+        const sMs = toMs(item.startedAt) ?? toMs(item.updatedAt);
+        if (sMs !== null && (earliestItemStartMs === null || sMs < earliestItemStartMs)) {
+          earliestItemStartMs = sMs;
+        }
+        const eMs = toMs(item.completedAt) ?? toMs(item.updatedAt);
+        if (eMs !== null && (latestItemEndMs === null || eMs > latestItemEndMs)) {
+          latestItemEndMs = eMs;
+        }
+      }
+
+      const matchedRun = targetRunId !== null ? runsById.get(targetRunId) : undefined;
+      const matchedTurn = targetTurnId !== null ? turnsById.get(targetTurnId) : undefined;
+      const isLive = anyStreaming || matchedRun?.status === "running" || matchedTurn?.status === "running";
+      const startMs =
+        toMs(matchedTurn?.startedAt) ??
+        earliestItemStartMs ??
+        toMs(matchedRun?.startedAt) ??
+        toMs(matchedRun?.requestedAt);
+      const endMs = isLive
+        ? (latestItemEndMs ?? toMs(matchedTurn?.tokenUsage?.updatedAt))
+        : (toMs(matchedTurn?.completedAt) ??
+          toMs(matchedRun?.completedAt) ??
+          latestItemEndMs ??
+          toMs(matchedTurn?.tokenUsage?.updatedAt));
+
+      if (groupEstTokens > 0 && startMs !== null && endMs !== null) {
+        const durationSec = Math.max(0.25, (endMs - startMs) / 1000);
+        tokensPerSecond = groupEstTokens / durationSec;
+      }
+    }
+
+    // 3. Secondary fallback: legacy serverProjection.messages
     if (tokensPerSecond === null) {
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         const msgItem = messages[i];
         if (!msgItem || msgItem.role !== "assistant") continue;
         const textLen = typeof msgItem.text === "string" ? msgItem.text.length : 0;
         if (textLen > 0) {
-          const estTokens = Math.max(1, Math.round(textLen * 0.45));
+          const estTokens = estimateTokensFromText(msgItem.text);
           const latestRun = runs[runs.length - 1];
           const startMs =
             toMs(latestRun?.startedAt) ??
@@ -1803,22 +1901,37 @@ export default function ChatView(props: ChatViewProps) {
           const endMs =
             toMs(latestRun?.completedAt) ??
             toMs(msgItem.updatedAt) ??
-            toMs(turns[turns.length - 1]?.completedAt) ??
-            Date.now();
+            toMs(turns[turns.length - 1]?.completedAt);
           if (startMs !== null && endMs !== null && endMs > startMs) {
-            tokensPerSecond = estTokens / Math.max(0.2, (endMs - startMs) / 1000);
-            if (totalOutputTokens === 0) totalOutputTokens = estTokens;
+            tokensPerSecond = estTokens / Math.max(0.25, (endMs - startMs) / 1000);
             break;
           }
         }
       }
     }
 
+    if (totalOutputTokens === 0 && assistantTextItems.length > 0) {
+      totalOutputTokens = assistantTextItems.reduce(
+        (sum, item) => sum + estimateTokensFromText(item.text),
+        0,
+      );
+    }
+    if (totalInputTokens === 0) {
+      const ctxIn = activeContextWindow?.inputTokens ?? activeContextWindow?.usedTokens ?? 0;
+      if (typeof ctxIn === "number" && Number.isFinite(ctxIn) && ctxIn > 0) {
+        totalInputTokens = Math.round(ctxIn);
+      }
+    }
+
+    const distinctAssistantRuns = new Set(
+      assistantTextItems.map((item) => item.runId).filter((id) => id !== null),
+    ).size;
+
     return {
       tokensPerSecond,
       totalInputTokens,
       totalOutputTokens,
-      turnCount: Math.max(turns.length, runs.length),
+      turnCount: Math.max(turns.length, runs.length, distinctAssistantRuns),
     };
   })();
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(

@@ -9,7 +9,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/men
 const PREFIX_PATTERN =
   /^\$ask-(claude|gpt)(?:\s+\(model:\s*([^,)]+?)(?:,\s*(?:effort|reasoningEffort):\s*([^)]+))?\))?(?:\s+|$)/;
 const DUAL_COOP_PATTERN =
-  /^请(?:在同一轮)?并行?同时调用 \$ask-claude(?:（思考深度:\s*([^）]+)）)? 和 \$ask-gpt(?:（推理深度:\s*([^）]+)）)? 协同配合完成以下任务（[^）]*）：/;
+  /^请(?:在同一轮)?并行?同时调用 \$ask-claude(?:\s*\(model:\s*([^,)]+?)(?:,\s*effort:\s*([^)]+))?\)|（思考深度:\s*([^）]+)）)? 和 \$ask-gpt(?:\s*\(model:\s*([^,)]+?)(?:,\s*reasoningEffort:\s*([^)]+))?\)|（推理深度:\s*([^）]+)）)? 协同配合完成以下任务（[^）]*）：/;
 
 const DUAL_COOP_LEVELS = [
   { id: "low", label: "低 (Low)", claudeEffort: "low", gptEffort: "low" },
@@ -19,11 +19,6 @@ const DUAL_COOP_LEVELS = [
 ] as const;
 
 type DualCoopLevelId = (typeof DUAL_COOP_LEVELS)[number]["id"];
-
-function formatDualCoopPrefix(levelId: DualCoopLevelId): string {
-  const level = DUAL_COOP_LEVELS.find((item) => item.id === levelId) ?? DUAL_COOP_LEVELS[1];
-  return `请在同一轮并行同时调用 $ask-claude（思考深度: ${level.claudeEffort}） 和 $ask-gpt（推理深度: ${level.gptEffort}） 协同配合完成以下任务（勿串行等待，直接各自输出精炼核心结论，最后由你整合给出最优结果）：`;
-}
 
 interface EffortChoice {
   readonly id: string;
@@ -44,6 +39,31 @@ function shortModelLabel(name: string, kind: "claude" | "gpt"): string {
     return name.replace(/^Claude\s+/i, "");
   }
   return name.replace(/^GPT[-\s]+/i, "");
+}
+
+function resolveModelEffort(model: ModelOption | null, requested: string | null): string | null {
+  if (!model || model.efforts.length === 0) return requested;
+  if (requested && model.efforts.some((e) => e.id === requested)) {
+    return requested;
+  }
+  return model.defaultEffort ?? model.efforts[0]?.id ?? null;
+}
+
+function formatDualCoopPrefix(options: {
+  claudeModel: ModelOption | null;
+  claudeEffort: string | null;
+  gptModel: ModelOption | null;
+  gptEffort: string | null;
+}): string {
+  const cEffort = resolveModelEffort(options.claudeModel, options.claudeEffort) ?? "medium";
+  const gEffort = resolveModelEffort(options.gptModel, options.gptEffort) ?? "medium";
+  const claudeSpec = options.claudeModel
+    ? ` (model: ${options.claudeModel.slug}, effort: ${cEffort})`
+    : `（思考深度: ${cEffort}）`;
+  const gptSpec = options.gptModel
+    ? ` (model: ${options.gptModel.slug}, reasoningEffort: ${gEffort})`
+    : `（推理深度: ${gEffort}）`;
+  return `请在同一轮并行同时调用 $ask-claude${claudeSpec} 和 $ask-gpt${gptSpec} 协同配合完成以下任务（勿串行等待，直接各自输出精炼核心结论，最后由你整合给出最优结果）：`;
 }
 
 function extractReasoningDescriptor(
@@ -121,6 +141,22 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
   const activeModelSlug = match?.[2]?.trim() || null;
   const activeEffortId = match?.[3]?.trim() || null;
 
+  const dualMatch = DUAL_COOP_PATTERN.exec(prompt);
+  const isDualCoopActive = dualMatch !== null;
+  const dualClaudeSlug = dualMatch?.[1]?.trim() || null;
+  const dualClaudeEffortRaw = (dualMatch?.[2] ?? dualMatch?.[3])?.trim() || null;
+  const dualGptSlug = dualMatch?.[4]?.trim() || null;
+  const dualGptEffortRaw = (dualMatch?.[5] ?? dualMatch?.[6])?.trim() || null;
+
+  const dualClaudeModel =
+    (dualClaudeSlug ? claudeModels.find((m) => m.slug === dualClaudeSlug) : null) ??
+    claudeModels[0] ??
+    null;
+  const dualGptModel =
+    (dualGptSlug ? gptModels.find((m) => m.slug === dualGptSlug) : null) ?? gptModels[0] ?? null;
+  const dualClaudeEffortId = resolveModelEffort(dualClaudeModel, dualClaudeEffortRaw ?? "medium");
+  const dualGptEffortId = resolveModelEffort(dualGptModel, dualGptEffortRaw ?? "medium");
+
   const formatPrefix = (target: "claude" | "gpt", model: ModelOption, effortId: string | null) => {
     const key = model.effortOptionId ?? (target === "claude" ? "effort" : "reasoningEffort");
     const effectiveEffort =
@@ -131,58 +167,7 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
     return `$ask-${target} ${detail} `;
   };
 
-  const applySelection = (target: "claude" | "gpt", model: ModelOption, effortId: string | null) => {
-    const replacement = formatPrefix(target, model, effortId);
-    const existingDual = DUAL_COOP_PATTERN.exec(prompt);
-    if (existingDual) {
-      onApplyPrefix(0, existingDual[0].length, replacement);
-      return;
-    }
-    const existing = PREFIX_PATTERN.exec(prompt);
-    if (existing) {
-      onApplyPrefix(0, existing[0].length, replacement);
-      return;
-    }
-    onApplyPrefix(0, 0, replacement);
-  };
-
-  const clearDelegate = () => {
-    const existing = PREFIX_PATTERN.exec(prompt);
-    if (existing) {
-      onApplyPrefix(0, existing[0].length, "");
-    }
-  };
-
-  const activeClaudeModel =
-    activeTarget === "claude"
-      ? (claudeModels.find((m) => m.slug === activeModelSlug) ?? claudeModels[0] ?? null)
-      : null;
-  const activeGptModel =
-    activeTarget === "gpt"
-      ? (gptModels.find((m) => m.slug === activeModelSlug) ?? gptModels[0] ?? null)
-      : null;
-  const activeModel = activeTarget === "claude" ? activeClaudeModel : activeGptModel;
-  const activeEffort =
-    activeModel && activeModel.efforts.length > 0
-      ? (activeModel.efforts.find((e) => e.id === activeEffortId) ??
-        activeModel.efforts.find((e) => e.id === activeModel.defaultEffort) ??
-        activeModel.efforts[0] ??
-        null)
-      : null;
-
-  const dualMatch = DUAL_COOP_PATTERN.exec(prompt);
-  const isDualCoopActive = dualMatch !== null;
-  const activeDualLevel: DualCoopLevelId = (() => {
-    const cEffort = dualMatch?.[1]?.trim();
-    if (!cEffort) return "medium";
-    const found = DUAL_COOP_LEVELS.find((item) => item.claudeEffort === cEffort);
-    return found?.id ?? "medium";
-  })();
-  const activeDualLevelObj =
-    DUAL_COOP_LEVELS.find((item) => item.id === activeDualLevel) ?? DUAL_COOP_LEVELS[1];
-
-  const applyDualCoopLevel = (levelId: DualCoopLevelId) => {
-    const replacement = formatDualCoopPrefix(levelId);
+  const replaceCurrentPrefix = (replacement: string) => {
     const existingDual = DUAL_COOP_PATTERN.exec(prompt);
     if (existingDual) {
       onApplyPrefix(0, existingDual[0].length, replacement);
@@ -196,14 +181,143 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
     onApplyPrefix(0, 0, replacement);
   };
 
+  const applyDualConfig = (patch: {
+    claudeModel?: ModelOption | null;
+    claudeEffort?: string | null;
+    gptModel?: ModelOption | null;
+    gptEffort?: string | null;
+  }) => {
+    const nextClaudeModel = patch.claudeModel !== undefined ? patch.claudeModel : dualClaudeModel;
+    const nextGptModel = patch.gptModel !== undefined ? patch.gptModel : dualGptModel;
+    const nextClaudeEffort =
+      patch.claudeEffort !== undefined ? patch.claudeEffort : dualClaudeEffortId;
+    const nextGptEffort = patch.gptEffort !== undefined ? patch.gptEffort : dualGptEffortId;
+    replaceCurrentPrefix(
+      formatDualCoopPrefix({
+        claudeModel: nextClaudeModel,
+        claudeEffort: nextClaudeEffort,
+        gptModel: nextGptModel,
+        gptEffort: nextGptEffort,
+      }),
+    );
+  };
+
+  const applySelection = (target: "claude" | "gpt", model: ModelOption, effortId: string | null) => {
+    if (isDualCoopActive) {
+      if (target === "claude") {
+        applyDualConfig({
+          claudeModel: model,
+          claudeEffort: resolveModelEffort(model, effortId ?? dualClaudeEffortId),
+        });
+      } else {
+        applyDualConfig({
+          gptModel: model,
+          gptEffort: resolveModelEffort(model, effortId ?? dualGptEffortId),
+        });
+      }
+      return;
+    }
+    replaceCurrentPrefix(formatPrefix(target, model, effortId));
+  };
+
+  const clearDelegate = () => {
+    const existingDual = DUAL_COOP_PATTERN.exec(prompt);
+    if (existingDual) {
+      onApplyPrefix(0, existingDual[0].length, "");
+      return;
+    }
+    const existing = PREFIX_PATTERN.exec(prompt);
+    if (existing) {
+      onApplyPrefix(0, existing[0].length, "");
+    }
+  };
+
+  const activeClaudeModel = isDualCoopActive
+    ? dualClaudeModel
+    : activeTarget === "claude"
+      ? (claudeModels.find((m) => m.slug === activeModelSlug) ?? claudeModels[0] ?? null)
+      : null;
+  const activeGptModel = isDualCoopActive
+    ? dualGptModel
+    : activeTarget === "gpt"
+      ? (gptModels.find((m) => m.slug === activeModelSlug) ?? gptModels[0] ?? null)
+      : null;
+  const activeModel = activeTarget === "claude" ? activeClaudeModel : activeGptModel;
+  const activeEffort =
+    activeModel && activeModel.efforts.length > 0
+      ? (activeModel.efforts.find((e) => e.id === activeEffortId) ??
+        activeModel.efforts.find((e) => e.id === activeModel.defaultEffort) ??
+        activeModel.efforts[0] ??
+        null)
+      : null;
+
+  const activeClaudeEffortObj =
+    activeClaudeModel && activeClaudeModel.efforts.length > 0
+      ? (activeClaudeModel.efforts.find(
+          (e) => e.id === (isDualCoopActive ? dualClaudeEffortId : activeEffortId),
+        ) ??
+        activeClaudeModel.efforts.find((e) => e.id === activeClaudeModel.defaultEffort) ??
+        activeClaudeModel.efforts[0] ??
+        null)
+      : null;
+
+  const activeGptEffortObj =
+    activeGptModel && activeGptModel.efforts.length > 0
+      ? (activeGptModel.efforts.find(
+          (e) => e.id === (isDualCoopActive ? dualGptEffortId : activeEffortId),
+        ) ??
+        activeGptModel.efforts.find((e) => e.id === activeGptModel.defaultEffort) ??
+        activeGptModel.efforts[0] ??
+        null)
+      : null;
+
+  const matchedDualPreset = DUAL_COOP_LEVELS.find(
+    (item) =>
+      (item.claudeEffort === dualClaudeEffortId ||
+        (item.id === "max" &&
+          (dualClaudeEffortId === "max" || dualClaudeEffortId === "xhigh"))) &&
+      (item.gptEffort === dualGptEffortId ||
+        (item.id === "max" && (dualGptEffortId === "xhigh" || dualGptEffortId === "high"))),
+  );
+
+  const applyDualCoopLevel = (levelId: DualCoopLevelId) => {
+    const level = DUAL_COOP_LEVELS.find((item) => item.id === levelId) ?? DUAL_COOP_LEVELS[1];
+    applyDualConfig({
+      claudeEffort: resolveModelEffort(dualClaudeModel, level.claudeEffort),
+      gptEffort: resolveModelEffort(dualGptModel, level.gptEffort),
+    });
+  };
+
   const toggleDualCoop = () => {
     const existingDual = DUAL_COOP_PATTERN.exec(prompt);
     if (existingDual) {
       onApplyPrefix(0, existingDual[0].length, "");
       return;
     }
-    applyDualCoopLevel("medium");
+    const seedClaudeModel =
+      activeTarget === "claude" && activeClaudeModel ? activeClaudeModel : (claudeModels[0] ?? null);
+    const seedGptModel =
+      activeTarget === "gpt" && activeGptModel ? activeGptModel : (gptModels[0] ?? null);
+    const seedClaudeEffort =
+      activeTarget === "claude" && activeEffortId
+        ? resolveModelEffort(seedClaudeModel, activeEffortId)
+        : resolveModelEffort(seedClaudeModel, "medium");
+    const seedGptEffort =
+      activeTarget === "gpt" && activeEffortId
+        ? resolveModelEffort(seedGptModel, activeEffortId)
+        : resolveModelEffort(seedGptModel, "medium");
+    replaceCurrentPrefix(
+      formatDualCoopPrefix({
+        claudeModel: seedClaudeModel,
+        claudeEffort: seedClaudeEffort,
+        gptModel: seedGptModel,
+        gptEffort: seedGptEffort,
+      }),
+    );
   };
+
+  const claudeHighlight = isDualCoopActive || activeTarget === "claude";
+  const gptHighlight = isDualCoopActive || activeTarget === "gpt";
 
   return (
     <div
@@ -214,7 +328,7 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
         type="button"
         disabled={disabled || claudeModels.length === 0 || gptModels.length === 0}
         onClick={toggleDualCoop}
-        title="同时召唤 封号大王 与 狗屁通 协同配合"
+        title="同时召唤 封号大王 与 狗屁通 协同配合（可在右侧分别选择模型与思考等级）"
         className={cn(
           "inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border px-2 text-2xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
           isDualCoopActive
@@ -230,12 +344,13 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
           双核协同
         </span>
       </button>
+
       <Menu>
         <MenuTrigger
           disabled={disabled || claudeModels.length === 0}
           className={cn(
-            "inline-flex h-6 max-w-44 cursor-pointer items-center gap-1 rounded-full border px-2 text-2xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
-            activeTarget === "claude"
+            "inline-flex h-6 max-w-52 cursor-pointer items-center gap-1 rounded-full border px-2 text-2xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
+            claudeHighlight
               ? "border-[#d97757]/60 bg-[#d97757]/15 text-foreground"
               : "border-border/60 bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground",
           )}
@@ -249,6 +364,9 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
             {activeClaudeModel ? (
               <span translate="no" className="notranslate">
                 封号大王 · {shortModelLabel(activeClaudeModel.name, "claude")}
+                {isDualCoopActive && activeClaudeEffortObj
+                  ? ` · ${activeClaudeEffortObj.label}`
+                  : ""}
               </span>
             ) : (
               <>
@@ -261,9 +379,12 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
           </span>
           <ChevronDownIcon className="size-3 shrink-0 opacity-70" aria-hidden="true" />
         </MenuTrigger>
-        <MenuPopup side="top" align="start" className="max-h-72 min-w-48">
+        <MenuPopup side="top" align="start" className="max-h-80 min-w-52 overflow-y-auto">
+          <div className="px-2 py-1 text-[10px] font-medium text-muted-foreground">
+            {isDualCoopActive ? "双核协同 · 封号大王模型" : "选择 封号大王 模型"}
+          </div>
           {claudeModels.map((model) => {
-            const isCurrent = activeTarget === "claude" && activeClaudeModel?.slug === model.slug;
+            const isCurrent = claudeHighlight && activeClaudeModel?.slug === model.slug;
             return (
               <MenuItem
                 key={model.slug}
@@ -271,7 +392,11 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
                   applySelection(
                     "claude",
                     model,
-                    activeTarget === "claude" ? activeEffortId : model.defaultEffort,
+                    isDualCoopActive
+                      ? dualClaudeEffortId
+                      : activeTarget === "claude"
+                        ? activeEffortId
+                        : model.defaultEffort,
                   )
                 }
                 className="flex items-center justify-between gap-2 text-xs"
@@ -283,7 +408,30 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
               </MenuItem>
             );
           })}
-          {activeTarget === "claude" ? (
+          {isDualCoopActive && activeClaudeModel && activeClaudeModel.efforts.length > 0 ? (
+            <>
+              <MenuSeparator />
+              <div className="px-2 py-1 text-[10px] font-medium text-muted-foreground">
+                封号大王 思考等级
+              </div>
+              {activeClaudeModel.efforts.map((effort) => {
+                const isCurrent = activeClaudeEffortObj?.id === effort.id;
+                return (
+                  <MenuItem
+                    key={effort.id}
+                    onClick={() => applySelection("claude", activeClaudeModel, effort.id)}
+                    className="flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span translate="no" className="notranslate">
+                      {effort.label}
+                    </span>
+                    {isCurrent ? <CheckIcon className="size-3.5 shrink-0" /> : null}
+                  </MenuItem>
+                );
+              })}
+            </>
+          ) : null}
+          {!isDualCoopActive && activeTarget === "claude" ? (
             <>
               <MenuSeparator />
               <MenuItem
@@ -307,8 +455,8 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
         <MenuTrigger
           disabled={disabled || gptModels.length === 0}
           className={cn(
-            "inline-flex h-6 max-w-44 cursor-pointer items-center gap-1 rounded-full border px-2 text-2xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
-            activeTarget === "gpt"
+            "inline-flex h-6 max-w-52 cursor-pointer items-center gap-1 rounded-full border px-2 text-2xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50",
+            gptHighlight
               ? "border-[#10a37f]/60 bg-[#10a37f]/15 text-foreground"
               : "border-border/60 bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground",
           )}
@@ -322,6 +470,7 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
             {activeGptModel ? (
               <span translate="no" className="notranslate">
                 狗屁通 · {shortModelLabel(activeGptModel.name, "gpt")}
+                {isDualCoopActive && activeGptEffortObj ? ` · ${activeGptEffortObj.label}` : ""}
               </span>
             ) : (
               <>
@@ -334,9 +483,12 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
           </span>
           <ChevronDownIcon className="size-3 shrink-0 opacity-70" aria-hidden="true" />
         </MenuTrigger>
-        <MenuPopup side="top" align="start" className="max-h-72 min-w-48">
+        <MenuPopup side="top" align="start" className="max-h-80 min-w-52 overflow-y-auto">
+          <div className="px-2 py-1 text-[10px] font-medium text-muted-foreground">
+            {isDualCoopActive ? "双核协同 · 狗屁通模型" : "选择 狗屁通 模型"}
+          </div>
           {gptModels.map((model) => {
-            const isCurrent = activeTarget === "gpt" && activeGptModel?.slug === model.slug;
+            const isCurrent = gptHighlight && activeGptModel?.slug === model.slug;
             return (
               <MenuItem
                 key={model.slug}
@@ -344,7 +496,11 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
                   applySelection(
                     "gpt",
                     model,
-                    activeTarget === "gpt" ? activeEffortId : model.defaultEffort,
+                    isDualCoopActive
+                      ? dualGptEffortId
+                      : activeTarget === "gpt"
+                        ? activeEffortId
+                        : model.defaultEffort,
                   )
                 }
                 className="flex items-center justify-between gap-2 text-xs"
@@ -356,7 +512,30 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
               </MenuItem>
             );
           })}
-          {activeTarget === "gpt" ? (
+          {isDualCoopActive && activeGptModel && activeGptModel.efforts.length > 0 ? (
+            <>
+              <MenuSeparator />
+              <div className="px-2 py-1 text-[10px] font-medium text-muted-foreground">
+                狗屁通 思考等级
+              </div>
+              {activeGptModel.efforts.map((effort) => {
+                const isCurrent = activeGptEffortObj?.id === effort.id;
+                return (
+                  <MenuItem
+                    key={effort.id}
+                    onClick={() => applySelection("gpt", activeGptModel, effort.id)}
+                    className="flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span translate="no" className="notranslate">
+                      {effort.label}
+                    </span>
+                    {isCurrent ? <CheckIcon className="size-3.5 shrink-0" /> : null}
+                  </MenuItem>
+                );
+              })}
+            </>
+          ) : null}
+          {!isDualCoopActive && activeTarget === "gpt" ? (
             <>
               <MenuSeparator />
               <MenuItem
@@ -381,17 +560,21 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
           <MenuTrigger
             disabled={disabled}
             data-gemini-dual-effort="true"
+            title="一键统一设置双核思考等级（也可在各自模型菜单里单独微调）"
             className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-[#4285f4]/45 bg-[#4285f4]/10 px-2 text-2xs font-medium text-foreground transition-colors hover:bg-[#4285f4]/18 disabled:pointer-events-none disabled:opacity-50"
           >
             <SparklesIcon className="size-3 shrink-0 opacity-75" aria-hidden="true" />
             <span translate="no" className="notranslate">
-              {activeDualLevelObj.label}
+              {matchedDualPreset ? matchedDualPreset.label : "双核自定义"}
             </span>
             <ChevronDownIcon className="size-3 shrink-0 opacity-70" aria-hidden="true" />
           </MenuTrigger>
-          <MenuPopup side="top" align="start" className="min-w-40">
+          <MenuPopup side="top" align="start" className="min-w-44">
+            <div className="px-2 py-1 text-[10px] font-medium text-muted-foreground">
+              一键同步双核思考等级
+            </div>
             {DUAL_COOP_LEVELS.map((level) => {
-              const isCurrent = activeDualLevel === level.id;
+              const isCurrent = matchedDualPreset?.id === level.id;
               return (
                 <MenuItem
                   key={level.id}
@@ -405,11 +588,19 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
                 </MenuItem>
               );
             })}
+            <MenuSeparator />
+            <MenuItem
+              onClick={clearDelegate}
+              className="flex items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <XIcon className="size-3.5 shrink-0" />
+              <span>关闭双核协同</span>
+            </MenuItem>
           </MenuPopup>
         </Menu>
       ) : null}
 
-      {activeTarget && activeModel && activeModel.efforts.length > 0 && activeEffort ? (
+      {!isDualCoopActive && activeTarget && activeModel && activeModel.efforts.length > 0 && activeEffort ? (
         <Menu>
           <MenuTrigger
             disabled={disabled}
