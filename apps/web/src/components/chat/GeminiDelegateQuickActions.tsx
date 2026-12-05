@@ -63,7 +63,7 @@ function formatDualCoopPrefix(options: {
   const gptSpec = options.gptModel
     ? ` (model: ${options.gptModel.slug}, reasoningEffort: ${gEffort})`
     : `（推理深度: ${gEffort}）`;
-  return `请在同一轮并行同时调用 $ask-claude${claudeSpec} 和 $ask-gpt${gptSpec} 协同配合完成以下任务（勿串行等待，直接各自输出精炼核心结论，最后由你整合给出最优结果）：`;
+  return `请在同一轮并行同时调用 $ask-claude${claudeSpec} 和 $ask-gpt${gptSpec} 协同配合完成以下任务（勿串行等待；要求两位子模型各自控制在 500 字以内直接给出核心要点或关键代码片段，禁止长篇铺垫与冗长表格，最后由你直接整合并快速落地）：`;
 }
 
 function extractReasoningDescriptor(
@@ -148,10 +148,13 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
   const dualGptSlug = dualMatch?.[4]?.trim() || null;
   const dualGptEffortRaw = (dualMatch?.[5] ?? dualMatch?.[6])?.trim() || null;
 
-  const dualClaudeModel =
-    (dualClaudeSlug ? claudeModels.find((m) => m.slug === dualClaudeSlug) : null) ??
+  const defaultFastClaudeModel =
+    claudeModels.find((m) => /sonnet/i.test(m.slug) || /sonnet/i.test(m.name)) ??
     claudeModels[0] ??
     null;
+  const dualClaudeModel =
+    (dualClaudeSlug ? claudeModels.find((m) => m.slug === dualClaudeSlug) : null) ??
+    defaultFastClaudeModel;
   const dualGptModel =
     (dualGptSlug ? gptModels.find((m) => m.slug === dualGptSlug) : null) ?? gptModels[0] ?? null;
   const dualClaudeEffortId = resolveModelEffort(dualClaudeModel, dualClaudeEffortRaw ?? "medium");
@@ -295,7 +298,7 @@ export const GeminiDelegateQuickActions = memo(function GeminiDelegateQuickActio
       return;
     }
     const seedClaudeModel =
-      activeTarget === "claude" && activeClaudeModel ? activeClaudeModel : (claudeModels[0] ?? null);
+      activeTarget === "claude" && activeClaudeModel ? activeClaudeModel : defaultFastClaudeModel;
     const seedGptModel =
       activeTarget === "gpt" && activeGptModel ? activeGptModel : (gptModels[0] ?? null);
     const seedClaudeEffort =

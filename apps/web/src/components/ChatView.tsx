@@ -1782,31 +1782,44 @@ export default function ChatView(props: ChatViewProps) {
     let totalOutputTokens = 0;
     let tokensPerSecond: number | null = null;
 
+    const getTurnTokens = (turn: (typeof turns)[number]) => {
+      const tt = turn.turnTokenUsage;
+      const legacy = turn.tokenUsage;
+      const input =
+        typeof tt?.inputTokens === "number" && Number.isFinite(tt.inputTokens)
+          ? tt.inputTokens
+          : typeof legacy?.inputTokens === "number" && Number.isFinite(legacy.inputTokens)
+            ? legacy.inputTokens
+            : 0;
+      const outputBase =
+        typeof tt?.outputTokens === "number" && Number.isFinite(tt.outputTokens)
+          ? tt.outputTokens
+          : typeof legacy?.outputTokens === "number" && Number.isFinite(legacy.outputTokens)
+            ? legacy.outputTokens
+            : 0;
+      const reasoning =
+        typeof tt?.reasoningTokens === "number" && Number.isFinite(tt.reasoningTokens)
+          ? tt.reasoningTokens
+          : typeof legacy?.reasoningOutputTokens === "number" &&
+              Number.isFinite(legacy.reasoningOutputTokens)
+            ? legacy.reasoningOutputTokens
+            : 0;
+      return { input, output: outputBase + reasoning };
+    };
+
     for (const turn of turns) {
-      const usage = turn.tokenUsage;
-      if (!usage) continue;
-      if (typeof usage.inputTokens === "number" && Number.isFinite(usage.inputTokens)) {
-        totalInputTokens += usage.inputTokens;
-      }
-      if (typeof usage.outputTokens === "number" && Number.isFinite(usage.outputTokens)) {
-        totalOutputTokens += usage.outputTokens;
-      }
-      if (
-        typeof usage.reasoningOutputTokens === "number" &&
-        Number.isFinite(usage.reasoningOutputTokens)
-      ) {
-        totalOutputTokens += usage.reasoningOutputTokens;
-      }
+      const { input, output } = getTurnTokens(turn);
+      totalInputTokens += input;
+      totalOutputTokens += output;
     }
 
     const runsById = new Map(runs.map((run) => [run.id, run] as const));
     const turnsById = new Map(turns.map((turn) => [turn.id, turn] as const));
 
-    // 1. Prefer exact provider-reported outputTokens + turn/run duration (pure server timestamps)
+    // 1. Prefer exact provider-reported turnTokenUsage / tokenUsage + turn duration (pure server timestamps)
     for (let i = turns.length - 1; i >= 0; i -= 1) {
       const turn = turns[i]!;
-      const out =
-        (turn.tokenUsage?.outputTokens ?? 0) + (turn.tokenUsage?.reasoningOutputTokens ?? 0);
+      const { output: out } = getTurnTokens(turn);
       if (out > 0) {
         const startMs = toMs(turn.startedAt);
         const endMs =
