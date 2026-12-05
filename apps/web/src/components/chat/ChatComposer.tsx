@@ -238,6 +238,7 @@ import {
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
 import { GeminiDelegateQuickActions } from "./GeminiDelegateQuickActions";
+import { isProviderDriverAllowed, usePrivateSpace } from "~/lib/privateSpace";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
@@ -578,6 +579,10 @@ const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
 export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps) {
   const gt = useGT();
   const m = useMessages();
+  const privateSpace = usePrivateSpace();
+  const visibleDelegateProviders = props.providerStatuses.filter((p) =>
+    isProviderDriverAllowed(p.driver, privateSpace),
+  );
   const {
     composerDraftTarget,
     environmentId,
@@ -4354,7 +4359,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {selectedProvider === "antigravity" && !dictationTakesFooter ? (
                   <GeminiDelegateQuickActions
                     prompt={prompt}
-                    providers={providerStatuses}
+                    providers={visibleDelegateProviders}
                     disabled={
                       projectSelectionRequired ||
                       isChoiceOnlyPendingQuestion ||

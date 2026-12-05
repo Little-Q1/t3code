@@ -1,5 +1,5 @@
 import { CheckIcon, CloudIcon, CopyIcon, GlobeIcon, KeyRoundIcon, LockIcon, LogOutIcon, ShieldCheckIcon, UserIcon, UsersIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   setIsolateMode,
@@ -8,12 +8,57 @@ import {
   usePrivateSpace,
   verifyAndToggleGlobalView,
 } from "~/lib/privateSpace";
+import { newProjectId } from "~/lib/utils";
+import { useProjects } from "~/state/entities";
+import { usePrimaryEnvironmentId } from "~/state/environments";
+import { projectEnvironment } from "~/state/projects";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { toastManager } from "../ui/toast";
 import { AdminUsersModal } from "./AdminUsersModal";
 
 export function PrivateSpaceBadge() {
   const space = usePrivateSpace();
+  const projects = useProjects();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
+  const ensuredWorkspaceRef = useRef<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    const targetRoot = space.personalWorkspaceRoot;
+    const username = space.accountUsername;
+    if (!targetRoot || !username || !primaryEnvironmentId) return;
+    if (ensuredWorkspaceRef.current === targetRoot) return;
+    const exists = projects.some(
+      (p) =>
+        p.environmentId === primaryEnvironmentId &&
+        p.archivedAt == null &&
+        p.workspaceRoot.replaceAll("\\", "/").replace(/\/+$/, "") ===
+          targetRoot.replaceAll("\\", "/").replace(/\/+$/, ""),
+    );
+    if (exists) {
+      ensuredWorkspaceRef.current = targetRoot;
+      return;
+    }
+    ensuredWorkspaceRef.current = targetRoot;
+    void createProject({
+      environmentId: primaryEnvironmentId,
+      input: {
+        projectId: newProjectId(),
+        title: space.isServerAdmin ? "我的专属工作区" : `${username} 的工作区`,
+        workspaceRoot: targetRoot,
+        createWorkspaceRootIfMissing: true,
+        defaultModelSelection: null,
+      },
+    });
+  }, [
+    space.personalWorkspaceRoot,
+    space.accountUsername,
+    space.isServerAdmin,
+    primaryEnvironmentId,
+    projects,
+    createProject,
+  ]);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [spaceInput, setSpaceInput] = useState("");

@@ -18,6 +18,10 @@ import {
   type DraftThreadState,
   useComposerDraftStore,
 } from "../composerDraftStore";
+import {
+  getPrivateSpaceState,
+  isWorkspaceVisibleToCurrentSpace,
+} from "../lib/privateSpace";
 import { newDraftId, newThreadId } from "../lib/utils";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
 import {
@@ -440,14 +444,42 @@ export function resolveDefaultProjectRef(
   fallbackReady = true,
   groupingSettings?: ProjectGroupingSettings,
 ): ScopedProjectRef | null {
+  const space = getPrivateSpaceState();
+  const normalizedPersonalRoot = space.personalWorkspaceRoot
+    ? space.personalWorkspaceRoot.replaceAll("\\", "/").replace(/\/+$/, "")
+    : null;
+  const personalProject = normalizedPersonalRoot
+    ? projects.find(
+        (project) =>
+          project.archivedAt == null &&
+          project.workspaceRoot.replaceAll("\\", "/").replace(/\/+$/, "") ===
+            normalizedPersonalRoot,
+      )
+    : undefined;
+
   const lastUsed = projects.find(
     (project) =>
       project.archivedAt == null &&
       scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsedProjectKey,
   );
-  if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
+  if (lastUsed) {
+    const isServerSourceRoot =
+      lastUsed.workspaceRoot.replaceAll("\\", "/").replace(/\/+$/, "") ===
+      "/opt/t3code/apps/server";
+    const allowedBySpace = isWorkspaceVisibleToCurrentSpace(lastUsed.workspaceRoot, space);
+    if (allowedBySpace && !(personalProject && isServerSourceRoot)) {
+      return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
+    }
+  }
+  if (personalProject) {
+    return scopeProjectRef(personalProject.environmentId, personalProject.id);
+  }
   if (!fallbackReady) return null;
-  const liveProjects = projects.filter((project) => project.archivedAt == null);
+  const allLive = projects.filter((project) => project.archivedAt == null);
+  const visibleLive = allLive.filter((project) =>
+    isWorkspaceVisibleToCurrentSpace(project.workspaceRoot, space),
+  );
+  const liveProjects = visibleLive.length > 0 ? visibleLive : allLive;
   const [firstProject] = orderItemsByPreferredIds({
     items: liveProjects,
     preferredIds: projectOrder,

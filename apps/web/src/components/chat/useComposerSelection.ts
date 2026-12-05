@@ -16,6 +16,7 @@ import {
 import type { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { type SetStateAction } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { isProviderDriverAllowed, usePrivateSpace } from "../../lib/privateSpace";
 import { toastManager } from "../ui/toast";
 import { resolveAppModelSelectionForInstance } from "../../modelSelection";
 import {
@@ -116,10 +117,11 @@ export function useComposerSelection(input: ComposerSelectionInput) {
 
   // Keyed on the fields it reads: the thread and runtime objects change with
   // every streamed event, and a new function re-renders the whole model picker.
+  const privateSpace = usePrivateSpace();
   const hasStartedSession = activeRuntime !== null;
   const runtimeProviderInstanceId = activeRuntime?.providerInstanceId ?? null;
   const currentModelSelection = activeThread?.modelSelection ?? null;
-  const getModelDisabledReason = makeModelDisabledReason(
+  const baseGetModelDisabledReason = makeModelDisabledReason(
     currentModelSelection
       ? {
           hasStartedSession,
@@ -130,6 +132,13 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       : null,
     messages,
   );
+  const getModelDisabledReason = (instanceId: ProviderInstanceId, model: string): string | null => {
+    const entry = providerStatuses.find((snapshot) => snapshot.instanceId === instanceId);
+    if (entry && !isProviderDriverAllowed(entry.driver, privateSpace)) {
+      return "该引擎未对当前账号开放，请联系管理员开通";
+    }
+    return baseGetModelDisabledReason(instanceId, model);
+  };
 
   const onProviderModelSelect = (
     instanceId: ProviderInstanceId,
@@ -140,6 +149,15 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
     const entry = providerStatuses.find((snapshot) => snapshot.instanceId === instanceId);
     const resolvedDriverKind = entry?.driver ?? null;
+    if (resolvedDriverKind !== null && !isProviderDriverAllowed(resolvedDriverKind, privateSpace)) {
+      toastManager.add({
+        type: "warning",
+        title: "该引擎未开放权限",
+        description: "当前账号暂无权使用此引擎，请联系管理员在后台开通",
+      });
+      if (options?.focusComposer !== false) scheduleComposerFocus();
+      return;
+    }
     if (
       !supportsProviderSwitchingViaHandoff &&
       lockedProvider !== null &&

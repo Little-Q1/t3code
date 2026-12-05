@@ -28,7 +28,14 @@ interface RegisteredUserEntry {
   readonly createdAt: string | null;
   readonly updatedAt: string | null;
   readonly threadCount: number;
+  readonly allowedProviders?: ReadonlyArray<string>;
 }
+
+const MANAGED_ENGINES = [
+  { id: "antigravity", label: "哈基米", dotClass: "bg-sky-500" },
+  { id: "claudeAgent", label: "封号大王", dotClass: "bg-[#d97757]" },
+  { id: "codex", label: "狗屁通", dotClass: "bg-emerald-500" },
+] as const;
 
 interface PendingRegistrationEntry {
   readonly username: string;
@@ -231,6 +238,57 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
       toastManager.add({
         type: "error",
         title: "重置密码失败",
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleProvider = async (
+    targetUser: string,
+    driverId: string,
+    currentProviders: ReadonlyArray<string>,
+  ) => {
+    if (submitting) return;
+    const exists = currentProviders.includes(driverId);
+    const next = exists
+      ? currentProviders.filter((id) => id !== driverId)
+      : [...currentProviders, driverId];
+    if (next.length === 0) {
+      toastManager.add({
+        type: "warning",
+        title: "至少保留一个引擎",
+        description: "每个成员账号至少需要保留一个可用引擎",
+      });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/local-workspace/admin/users/permissions", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: targetUser, allowedProviders: next }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        users?: RegisteredUserEntry[];
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `更新权限失败 (${res.status})`);
+      }
+      if (Array.isArray(data.users)) setUsers(data.users);
+      toastManager.add({
+        type: "success",
+        title: `已更新「${targetUser}」可用引擎权限`,
+        description: "对方刷新页面后立即生效",
+      });
+    } catch (err) {
+      toastManager.add({
+        type: "error",
+        title: "更新权限失败",
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -458,6 +516,52 @@ export function AdminUsersModal({ open, onClose }: AdminUsersModalProps) {
                                 minute: "2-digit",
                               })}`
                             : ""}
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] text-muted-foreground">可用引擎：</span>
+                          {user.isAdmin ? (
+                            <span className="rounded-md bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                              全部引擎（管理员不受限）
+                            </span>
+                          ) : (
+                            MANAGED_ENGINES.map((engine) => {
+                              const currentList =
+                                Array.isArray(user.allowedProviders) &&
+                                user.allowedProviders.length > 0
+                                  ? user.allowedProviders
+                                  : ["antigravity"];
+                              const enabled = currentList.includes(engine.id);
+                              return (
+                                <button
+                                  key={engine.id}
+                                  type="button"
+                                  disabled={submitting}
+                                  onClick={() =>
+                                    void handleToggleProvider(
+                                      user.username,
+                                      engine.id,
+                                      currentList,
+                                    )
+                                  }
+                                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-50 ${
+                                    enabled
+                                      ? "border-emerald-500/45 bg-emerald-500/12 text-foreground"
+                                      : "border-border/70 bg-muted/40 text-muted-foreground line-through opacity-70 hover:opacity-100"
+                                  }`}
+                                  title={
+                                    enabled
+                                      ? `点击关闭「${user.username}」的 ${engine.label} 权限`
+                                      : `点击开通「${user.username}」的 ${engine.label} 权限`
+                                  }
+                                >
+                                  <span
+                                    className={`size-1.5 rounded-full ${enabled ? engine.dotClass : "bg-muted-foreground/50"}`}
+                                  />
+                                  <span>{engine.label}</span>
+                                </button>
+                              );
+                            })
+                          )}
                         </div>
                       </div>
 

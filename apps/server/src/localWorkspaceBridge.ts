@@ -28,6 +28,48 @@ const MAX_FILES_PER_REQUEST = 300;
 const MAX_SINGLE_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL_SCAN_FILES = 1200;
 
+const ALL_PROVIDER_DRIVERS = ["antigravity", "claudeAgent", "codex"] as const;
+type ManagedProviderDriver = (typeof ALL_PROVIDER_DRIVERS)[number];
+const DEFAULT_MEMBER_PROVIDERS: ReadonlyArray<ManagedProviderDriver> = ["antigravity"];
+
+function sanitizeAllowedProviders(raw: unknown): ManagedProviderDriver[] | null {
+  if (!Array.isArray(raw)) return null;
+  const set = new Set<ManagedProviderDriver>();
+  for (const item of raw) {
+    if (
+      item === "antigravity" ||
+      item === "claudeAgent" ||
+      item === "codex"
+    ) {
+      set.add(item);
+    }
+  }
+  return set.size > 0 ? Array.from(set) : null;
+}
+
+function resolveUserAllowedProviders(
+  username: string | null,
+  isAdmin: boolean,
+  meta: UserMetaRecord | undefined,
+): ReadonlyArray<ManagedProviderDriver> {
+  if (isAdmin || !username) {
+    return ALL_PROVIDER_DRIVERS;
+  }
+  return sanitizeAllowedProviders(meta?.allowedProviders) ?? DEFAULT_MEMBER_PROVIDERS;
+}
+
+function ensurePersonalWorkspaceDir(baseDir: string, spaceId: string): string {
+  const root = resolveWorkspacesBase(baseDir);
+  const safeSpace = sanitizeId(spaceId, "default-space");
+  const target = path.resolve(root, safeSpace);
+  const expectedPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+  if (!target.startsWith(expectedPrefix)) {
+    throw new Error("Invalid personal workspace path");
+  }
+  fs.mkdirSync(target, { recursive: true });
+  return target;
+}
+
 const IGNORED_SEGMENTS = new Set([
   ".git",
   "node_modules",
@@ -309,6 +351,16 @@ const meRoute = HttpRouter.add(
       const store = readOwnershipStore(config.baseDir);
       const threadIds = store.spaces[identity.spaceId] ?? [];
       const pendingCount = identity.isAdmin ? readPendingRegistrations(config.baseDir).length : 0;
+      const metaStore = readUserMetaStore(config.baseDir);
+      const userMeta = identity.username ? metaStore.users[identity.username] : undefined;
+      const allowedProviders = resolveUserAllowedProviders(
+        identity.username,
+        identity.isAdmin,
+        userMeta,
+      );
+      const personalWorkspaceRoot = identity.username
+        ? ensurePersonalWorkspaceDir(config.baseDir, identity.spaceId)
+        : null;
       return yield* HttpServerResponse.json({
         ok: true,
         username: identity.username,
@@ -316,6 +368,8 @@ const meRoute = HttpRouter.add(
         isAdmin: identity.isAdmin,
         pendingCount,
         threadIds,
+        personalWorkspaceRoot,
+        allowedProviders,
       });
     }),
   ),
@@ -505,6 +559,7 @@ interface UserMetaRecord {
   readonly note?: string;
   readonly createdAt?: string;
   readonly updatedAt?: string;
+  readonly allowedProviders?: ReadonlyArray<ManagedProviderDriver>;
 }
 
 interface UserMetaStore {
@@ -581,6 +636,7 @@ function listRegisteredUsers(baseDir: string): Array<{
   readonly createdAt: string | null;
   readonly updatedAt: string | null;
   readonly threadCount: number;
+  readonly allowedProviders: ReadonlyArray<ManagedProviderDriver>;
 }> {
   const filePath = getHtpasswdFilePath();
   const entries = readHtpasswdLines(filePath);
@@ -591,13 +647,15 @@ function listRegisteredUsers(baseDir: string): Array<{
   return entries.map(({ username }) => {
     const safeSpace = `user_${username.replace(/[^a-zA-Z0-9_-]+/g, "_")}`;
     const meta = metaStore.users[username] ?? {};
+    const isAdmin = username.toLowerCase() === adminUser;
     return {
       username,
-      isAdmin: username.toLowerCase() === adminUser,
+      isAdmin,
       note: typeof meta.note === "string" ? meta.note : "",
       createdAt: typeof meta.createdAt === "string" ? meta.createdAt : null,
       updatedAt: typeof meta.updatedAt === "string" ? meta.updatedAt : null,
       threadCount: (ownership.spaces[safeSpace] ?? []).length,
+      allowedProviders: resolveUserAllowedProviders(username, isAdmin, meta),
     };
   });
 }
@@ -642,6 +700,7 @@ function upsertRegisteredUser(
     note: typeof input.note === "string" ? input.note.trim().slice(0, 80) : (prev.note ?? ""),
     createdAt: prev.createdAt ?? now,
     updatedAt: now,
+    ...(prev.allowedProviders ? { allowedProviders: prev.allowedProviders } : {}),
   };
   writeUserMetaStore(baseDir, metaStore);
   return { ok: true, created };
@@ -901,6 +960,72 @@ const adminDeleteUserRoute = HttpRouter.add(
   ),
 );
 
+function updateUserAllowedProviders(
+  baseDir: string,
+  usernameRaw: string,
+  allowedRaw: unknown,
+): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  const username = usernameRaw.trim();
+  if (!username) return { ok: false, error: "请指定用户名" };
+  if (username.toLowerCase() === getAdminUsername()) {
+    return { ok: false, error: "超级管理员始终拥有全部引擎权限" };
+  }
+  const entries = readHtpasswdLines(getHtpasswdFilePath());
+  if (!entries.some((e) => e.username === username)) {
+    return { ok: false, error: `账号 ${username} 不存在` };
+  }
+  const parsed = sanitizeAllowedProviders(allowedRaw);
+  if (!parsed || parsed.length === 0) {
+    return { ok: false, error: "至少需要为该账号保留一个可用引擎" };
+  }
+  const metaStore = readUserMetaStore(baseDir);
+  const prev = metaStore.users[username] ?? {};
+  const now = new Date().toISOString();
+  metaStore.users[username] = {
+    ...prev,
+    createdAt: prev.createdAt ?? now,
+    updatedAt: now,
+    allowedProviders: parsed,
+  };
+  writeUserMetaStore(baseDir, metaStore);
+  return { ok: true };
+}
+
+const adminUpdateUserPermissionsRoute = HttpRouter.add(
+  "POST",
+  "/api/local-workspace/admin/users/permissions",
+  catchAuthErrors(
+    Effect.gen(function* () {
+      yield* authenticateOperate();
+      const config = yield* ServerConfig.ServerConfig;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const identity = resolveEffectiveSpaceId(request, null);
+      if (!identity.isAdmin) {
+        return yield* HttpServerResponse.json(
+          { ok: false, error: "仅管理员账号有权调整成员引擎权限" },
+          { status: 403 },
+        );
+      }
+      const body = (yield* request.json) as {
+        readonly username?: string;
+        readonly allowedProviders?: ReadonlyArray<string>;
+      };
+      const result = updateUserAllowedProviders(
+        config.baseDir,
+        typeof body?.username === "string" ? body.username : "",
+        body?.allowedProviders,
+      );
+      if (!result.ok) {
+        return yield* HttpServerResponse.json(result, { status: 400 });
+      }
+      return yield* HttpServerResponse.json({
+        ok: true,
+        users: listRegisteredUsers(config.baseDir),
+      });
+    }),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   meRoute,
   ensureSpaceRoute,
@@ -913,4 +1038,5 @@ export const layer = Layer.mergeAll(
   adminReviewRegistrationRoute,
   adminUpsertUserRoute,
   adminDeleteUserRoute,
+  adminUpdateUserPermissionsRoute,
 );

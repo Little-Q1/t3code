@@ -2,7 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
 import { attachSidebarTree } from "../lib/sidebarTree";
-import { usePrivateSpace } from "../lib/privateSpace";
+import { isWorkspaceVisibleToCurrentSpace, usePrivateSpace } from "../lib/privateSpace";
 import { PrivateSpaceBadge } from "./sidebar/PrivateSpaceBadge";
 import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
@@ -1140,7 +1140,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // A scope whose project is gone reads as all projects once every snapshot has
   // loaded. The stored keys are left alone, so the scope returns with its project.
   // An archived project's scope reads as all projects, matching the menu.
-  const scopeGroups = pickableProjectGroups(projectGroups);
+  const privateSpace = usePrivateSpace();
+  const rawScopeGroups = pickableProjectGroups(projectGroups);
+  const filteredScopeGroups = rawScopeGroups.filter((group) =>
+    group.memberProjectRefs.some((ref) => {
+      const proj = projectByKey.get(`${ref.environmentId}:${ref.projectId}`);
+      return isWorkspaceVisibleToCurrentSpace(proj?.workspaceRoot, privateSpace);
+    }),
+  );
+  const scopeGroups = filteredScopeGroups.length > 0 ? filteredScopeGroups : rawScopeGroups;
   const archivedProjectKeys = new Set(
     projectGroups.filter((project) => project.archived).map((project) => project.projectKey),
   );
@@ -1163,7 +1171,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ),
           ),
         );
-  const privateSpace = usePrivateSpace();
   const allQuietThreads = useQuietThreadShells();
   const ownedThreadIdSet = new Set(privateSpace.ownedThreadIds);
   const threads = privateSpace.isolateMode

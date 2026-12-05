@@ -8,10 +8,14 @@ export interface PrivateSpaceState {
   readonly accountUsername: string | null;
   readonly isServerAdmin: boolean;
   readonly pendingCount: number;
+  readonly personalWorkspaceRoot: string | null;
+  readonly allowedProviders: ReadonlyArray<string>;
   readonly isolateMode: boolean;
   readonly adminUnlocked: boolean;
   readonly ownedThreadIds: ReadonlyArray<string>;
 }
+
+const ALL_MANAGED_PROVIDERS: ReadonlyArray<string> = ["antigravity", "claudeAgent", "codex"];
 
 function isLocalhostEnv(): boolean {
   if (typeof window === "undefined") return true;
@@ -38,6 +42,8 @@ function loadInitialState(): PrivateSpaceState {
       accountUsername: null,
       isServerAdmin: false,
       pendingCount: 0,
+      personalWorkspaceRoot: null,
+      allowedProviders: ALL_MANAGED_PROVIDERS,
       isolateMode: defaultIsolate,
       adminUnlocked: false,
       ownedThreadIds: [],
@@ -62,6 +68,12 @@ function loadInitialState(): PrivateSpaceState {
         accountUsername: typeof parsed.accountUsername === "string" ? parsed.accountUsername : null,
         isServerAdmin: parsed.isServerAdmin === true,
         pendingCount: 0,
+        personalWorkspaceRoot:
+          typeof parsed.personalWorkspaceRoot === "string" ? parsed.personalWorkspaceRoot : null,
+        allowedProviders:
+          Array.isArray(parsed.allowedProviders) && parsed.allowedProviders.length > 0
+            ? parsed.allowedProviders.filter((v): v is string => typeof v === "string")
+            : ALL_MANAGED_PROVIDERS,
         isolateMode,
         adminUnlocked,
         ownedThreadIds,
@@ -75,6 +87,8 @@ function loadInitialState(): PrivateSpaceState {
     accountUsername: null,
     isServerAdmin: false,
     pendingCount: 0,
+    personalWorkspaceRoot: null,
+    allowedProviders: ALL_MANAGED_PROVIDERS,
     isolateMode: defaultIsolate,
     adminUnlocked: false,
     ownedThreadIds: [],
@@ -110,6 +124,29 @@ export function getPrivateSpaceState(): PrivateSpaceState {
 
 export function getPrivateSpaceId(): string {
   return currentState.spaceId;
+}
+
+export function isProviderDriverAllowed(
+  driver: string | null | undefined,
+  space: PrivateSpaceState = currentState,
+): boolean {
+  if (!driver) return true;
+  if (!space.accountUsername || space.isServerAdmin) return true;
+  return space.allowedProviders.includes(driver);
+}
+
+export function isWorkspaceVisibleToCurrentSpace(
+  workspaceRoot: string | null | undefined,
+  space: PrivateSpaceState = currentState,
+): boolean {
+  if (!workspaceRoot) return true;
+  if (!space.accountUsername || space.isServerAdmin) return true;
+  if (!space.personalWorkspaceRoot) return true;
+  const normalizedTarget = workspaceRoot.replaceAll("\\", "/").replace(/\/+$/, "");
+  const normalizedRoot = space.personalWorkspaceRoot.replaceAll("\\", "/").replace(/\/+$/, "");
+  return (
+    normalizedTarget === normalizedRoot || normalizedTarget.startsWith(`${normalizedRoot}/`)
+  );
 }
 
 export function isThreadOwnedByCurrentSpace(
@@ -156,6 +193,8 @@ export async function syncPrivateSpaceFromServer(spaceId = currentState.spaceId)
       isAdmin?: boolean;
       pendingCount?: number;
       threadIds?: string[];
+      personalWorkspaceRoot?: string | null;
+      allowedProviders?: string[];
     };
     if (!data?.ok) return;
 
@@ -167,6 +206,16 @@ export async function syncPrivateSpaceFromServer(spaceId = currentState.spaceId)
       typeof data.pendingCount === "number" && Number.isFinite(data.pendingCount)
         ? Math.max(0, data.pendingCount)
         : 0;
+    const personalWorkspaceRoot =
+      typeof data.personalWorkspaceRoot === "string" && data.personalWorkspaceRoot.trim()
+        ? data.personalWorkspaceRoot.trim()
+        : null;
+    const allowedProviders =
+      Array.isArray(data.allowedProviders) && data.allowedProviders.length > 0
+        ? data.allowedProviders.filter((v): v is string => typeof v === "string")
+        : isServerAdmin || !serverUsername
+          ? ALL_MANAGED_PROVIDERS
+          : ["antigravity"];
 
     // When authenticated via server account gate, server thread ownership is authoritative
     // so logging in on any device/browser immediately shows that user's own history only.
@@ -183,6 +232,8 @@ export async function syncPrivateSpaceFromServer(spaceId = currentState.spaceId)
       accountUsername: serverUsername,
       isServerAdmin,
       pendingCount,
+      personalWorkspaceRoot,
+      allowedProviders,
       adminUnlocked: isServerAdmin ? true : currentState.adminUnlocked,
       isolateMode: nextIsolateMode,
       ownedThreadIds: nextOwned,

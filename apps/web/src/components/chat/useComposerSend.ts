@@ -74,7 +74,7 @@ import {
   encodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
 import { newMessageId, newThreadId } from "~/lib/utils";
-import { claimPrivateThread } from "~/lib/privateSpace";
+import { claimPrivateThread, isProviderDriverAllowed } from "~/lib/privateSpace";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -776,6 +776,25 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     if (!sendCtx?.providerAvailable) {
       notifyDirectAnnotationAttached();
+      return;
+    }
+    if (!isProviderDriverAllowed(sendCtx.selectedProvider)) {
+      toastManager.add({
+        type: "warning",
+        title: "该引擎未对当前账号开放",
+        description: "请切换回已授权的引擎，或联系管理员在后台为您开通权限",
+      });
+      return;
+    }
+    if (
+      (/\$ask-claude\b/i.test(sendCtx.prompt) && !isProviderDriverAllowed("claudeAgent")) ||
+      (/\$ask-gpt\b/i.test(sendCtx.prompt) && !isProviderDriverAllowed("codex"))
+    ) {
+      toastManager.add({
+        type: "warning",
+        title: "包含未授权的子智能体调用",
+        description: "当前账号未开通所调用的外部引擎权限，请联系管理员在后台开启",
+      });
       return;
     }
     const multipleModelSelections = sendCtx.multipleModelSelections;
